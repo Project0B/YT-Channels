@@ -168,7 +168,13 @@ function startRenameCategory(li, cat) {
   input.focus();
   input.select();
 
+  // Chromium fires `blur` when a focused element is removed from the page, so
+  // the re-render that Escape does would otherwise run commit() and save the
+  // very edit Escape is meant to throw away. Settled once, either way.
+  let settled = false;
   const commit = async () => {
+    if (settled) return;
+    settled = true;
     const name = input.value.trim();
     if (!name || name === cat.name) {
       renderCategories();
@@ -189,7 +195,10 @@ function startRenameCategory(li, cat) {
   input.addEventListener("blur", commit);
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") input.blur();
-    if (e.key === "Escape") renderCategories();
+    if (e.key === "Escape") {
+      settled = true;
+      renderCategories();
+    }
   });
 }
 
@@ -322,7 +331,12 @@ function startRenameCategoryDetail(category) {
     input.replaceWith(span);
   };
 
+  // See startRenameCategory: Escape's restore() removes the focused input,
+  // which in Chromium fires the blur that would commit the edit.
+  let settled = false;
   const commit = async () => {
+    if (settled) return;
+    settled = true;
     const name = input.value.trim();
     if (!name || name === category.name) {
       restore(category.name);
@@ -342,7 +356,10 @@ function startRenameCategoryDetail(category) {
   input.addEventListener("blur", commit);
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") input.blur();
-    if (e.key === "Escape") restore(category.name);
+    if (e.key === "Escape") {
+      settled = true;
+      restore(category.name);
+    }
   });
 }
 

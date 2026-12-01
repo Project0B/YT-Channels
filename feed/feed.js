@@ -132,6 +132,7 @@ function setRefreshSpinning(spinning) {
 function loadCategory(categoryId, forceRefresh) {
   bannerDismissed = false;
   hideBanner();
+  marksThisLoad.clear();
   const channelCount = channelsForCategoryClient(categoryId).length;
 
   if (channelCount === 0) {
@@ -227,7 +228,10 @@ function finalizeCategory(msg, { logReport = true } = {}) {
   }
 
   if (msg.videos.length === 0) {
-    if (errorCount > 0 && errorCount === channelCount) {
+    // A Load the background could not run at all (its error is in the
+    // background console) carries no per-channel errors, so it must be caught
+    // here, or it reads as a category with nothing in it.
+    if (msg.fatalError || (errorCount > 0 && errorCount === channelCount)) {
       clearGrid();
       setEmptyState({
         message: "Couldn't load videos — check your connection",
@@ -351,92 +355,160 @@ function relativeTime(iso) {
   return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
+// A Load sends the whole list again every time a Channel answers — dozens of
+// times in its first seconds, then once per Channel the retry pass recovers,
+// while the page is already in use. Rebuilding every card on each of those
+// destroyed the card under the pointer: its mark button, shown only while the
+// card is hovered, blinked out and faded back in on every update, and a click
+// could land on a card that no longer existed. So the grid is reconciled
+// instead: a card is keyed by its video, kept for as long as the video stays
+// in the list, and only what changed is written to it.
 function renderVideoGrid(videos) {
   const grid = $("video-grid");
-  grid.replaceChildren();
-  for (const video of videos) {
-    const card = document.createElement("div");
-    const isComplete = () => (video.watchProgress || 0) >= WATCH_COMPLETE_THRESHOLD;
-    card.className = "video-card" + (isComplete() ? " completed" : "");
-
-    // A real <a href> rather than a div+click-handler — that's what makes
-    // native middle-click/right-click-menu/ctrl-or-cmd+click work at all;
-    // window.open() only ever responds to a plain left click. The watched
-    // toggle button below is a *sibling*, not nested inside this anchor
-    // (nesting interactive elements inside <a> is invalid HTML and behaves
-    // inconsistently), positioned over its corner via CSS instead.
-    //
-    // Opening a video no longer marks it watched by itself — that was the
-    // whole problem being fixed (SPEC.md §3.5): a click is "I opened this
-    // tab," not "I watched this." Real progress is now tracked by a content
-    // script on the youtube.com/watch page itself and picked up here the
-    // next time this category's feed is loaded.
-    const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
-    const link = document.createElement("a");
-    link.className = "video-card-link";
-    link.href = videoUrl;
-    link.target = "_blank";
-    link.rel = "noopener";
-    link.title = video.title;
-    link.setAttribute("aria-label", `Open ${video.title}`);
-
-    const thumbWrap = document.createElement("div");
-    thumbWrap.className = "video-thumb-wrap";
-    const thumb = document.createElement("img");
-    thumb.src = video.thumbnailUrl;
-    thumb.alt = "";
-    thumb.loading = "lazy";
-    thumbWrap.appendChild(thumb);
-
-    const progressBar = document.createElement("div");
-    progressBar.className = "watch-progress-bar";
-    const displayProgress = isComplete() ? 1 : Math.max(0, Math.min(1, video.watchProgress || 0));
-    progressBar.style.width = `${displayProgress * 100}%`;
-    thumbWrap.appendChild(progressBar);
-
-    // Manual override, not the primary source of truth: "I watched this
-    // elsewhere" (marks fully done) / "reset this" (clears tracked
-    // progress) — actual progress otherwise comes from real playback.
-    const watchedToggle = document.createElement("button");
-    watchedToggle.type = "button";
-    watchedToggle.className = "watched-toggle";
-    const toggleLabel = () => (isComplete() ? "Reset watch progress" : "Mark as watched");
-    watchedToggle.title = toggleLabel();
-    watchedToggle.setAttribute("aria-label", watchedToggle.title);
-    watchedToggle.appendChild(createIcon("check"));
-    watchedToggle.addEventListener("click", () => {
-      const next = !isComplete();
-      video.watchProgress = next ? 1 : 0;
-      card.classList.toggle("completed", next);
-      progressBar.style.width = `${next ? 100 : 0}%`;
-      watchedToggle.title = toggleLabel();
-      watchedToggle.setAttribute("aria-label", watchedToggle.title);
-      send("TOGGLE_WATCHED", { videoId: video.videoId, watched: next });
-    });
-
-    const meta = document.createElement("div");
-    meta.className = "video-meta";
-    const avatar = document.createElement("img");
-    avatar.className = "avatar";
-    avatar.src = video.channelAvatarUrl || "";
-    avatar.alt = "";
-    avatar.loading = "lazy";
-
-    const text = document.createElement("div");
-    text.className = "video-text";
-    const title = document.createElement("div");
-    title.className = "video-title";
-    title.textContent = video.title;
-    const channelLine = document.createElement("div");
-    channelLine.className = "video-channel";
-    channelLine.textContent = `${video.channelName} · ${relativeTime(video.publishedAt)}`;
-    text.append(title, channelLine);
-
-    meta.append(avatar, text);
-    link.append(thumbWrap, meta);
-    card.append(link, watchedToggle);
-    grid.appendChild(card);
+  const existing = new Map();
+  for (const card of grid.children) {
+    if (card.dataset.videoId) existing.set(card.dataset.videoId, card);
   }
+  const wanted = videos.map((video) => {
+    const card = existing.get(video.videoId);
+    existing.delete(video.videoId);
+    if (!card) return createVideoCard(video);
+    updateVideoCard(card, video);
+    return card;
+  });
+
+  // Skeleton cards and videos that left the list go first, so the cards that
+  // stay are never moved just to get past them.
+  const keep = new Set(wanted);
+  for (const child of [...grid.children]) {
+    if (!keep.has(child)) child.remove();
+  }
+  // Only a card out of place is moved; a newer video is inserted ahead of the
+  // cards already shown rather than the list being laid down again.
+  let next = grid.firstElementChild;
+  for (const card of wanted) {
+    if (card === next) next = next.nextElementSibling;
+    else grid.insertBefore(card, next);
+  }
+}
+
+const isComplete = (video) => (video.watchProgress || 0) >= WATCH_COMPLETE_THRESHOLD;
+
+// The parts of each card that an update writes to, and the video it shows.
+const cardParts = new WeakMap();
+
+// Marks the user set or cleared during the current Load. Every update of a
+// Load carries the watched state the background read when the Load began, so
+// without this a card marked while the Load is still running would be
+// unticked again by the next Channel that answers. The next Load reads the
+// stored mark itself, so this starts empty with each one.
+const marksThisLoad = new Map();
+
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function setAttr(el, name, value) {
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
+function createVideoCard(video) {
+  const card = document.createElement("div");
+  card.className = "video-card";
+  card.dataset.videoId = video.videoId;
+
+  // A real <a href> rather than a div+click-handler — that's what makes
+  // native middle-click/right-click-menu/ctrl-or-cmd+click work at all;
+  // window.open() only ever responds to a plain left click. The watched
+  // toggle button below is a *sibling*, not nested inside this anchor
+  // (nesting interactive elements inside <a> is invalid HTML and behaves
+  // inconsistently), positioned over its corner via CSS instead.
+  //
+  // Opening a video no longer marks it watched by itself — that was the
+  // whole problem being fixed (SPEC.md §3.5): a click is "I opened this
+  // tab," not "I watched this." Real progress is now tracked by a content
+  // script on the youtube.com/watch page itself and picked up here the
+  // next time this category's feed is loaded.
+  const link = document.createElement("a");
+  link.className = "video-card-link";
+  link.href = `https://www.youtube.com/watch?v=${video.videoId}`;
+  link.target = "_blank";
+  link.rel = "noopener";
+
+  const thumbWrap = document.createElement("div");
+  thumbWrap.className = "video-thumb-wrap";
+  const thumb = document.createElement("img");
+  thumb.alt = "";
+  thumb.loading = "lazy";
+  thumbWrap.appendChild(thumb);
+
+  const progressBar = document.createElement("div");
+  progressBar.className = "watch-progress-bar";
+  thumbWrap.appendChild(progressBar);
+
+  // Manual override, not the primary source of truth: "I watched this
+  // elsewhere" (marks fully done) / "reset this" (clears tracked
+  // progress) — actual progress otherwise comes from real playback.
+  const watchedToggle = document.createElement("button");
+  watchedToggle.type = "button";
+  watchedToggle.className = "watched-toggle";
+  watchedToggle.appendChild(createIcon("check"));
+  watchedToggle.addEventListener("click", () => {
+    const shown = cardParts.get(card).video;
+    const next = !isComplete(shown);
+    marksThisLoad.set(shown.videoId, next ? 1 : 0);
+    updateVideoCard(card, shown);
+    send("TOGGLE_WATCHED", { videoId: shown.videoId, watched: next });
+  });
+
+  const meta = document.createElement("div");
+  meta.className = "video-meta";
+  const avatar = document.createElement("img");
+  avatar.className = "avatar";
+  avatar.alt = "";
+  avatar.loading = "lazy";
+
+  const text = document.createElement("div");
+  text.className = "video-text";
+  const title = document.createElement("div");
+  title.className = "video-title";
+  const channelLine = document.createElement("div");
+  channelLine.className = "video-channel";
+  text.append(title, channelLine);
+
+  meta.append(avatar, text);
+  link.append(thumbWrap, meta);
+  card.append(link, watchedToggle);
+
+  cardParts.set(card, { link, thumb, progressBar, watchedToggle, avatar, title, channelLine, video });
+  updateVideoCard(card, video);
+  return card;
+}
+
+function updateVideoCard(card, incoming) {
+  const parts = cardParts.get(card);
+  const video = marksThisLoad.has(incoming.videoId)
+    ? { ...incoming, watchProgress: marksThisLoad.get(incoming.videoId) }
+    : incoming;
+  parts.video = video;
+
+  const complete = isComplete(video);
+  card.classList.toggle("completed", complete);
+  const displayProgress = complete ? 1 : Math.max(0, Math.min(1, video.watchProgress || 0));
+  const width = `${displayProgress * 100}%`;
+  if (parts.progressBar.style.width !== width) parts.progressBar.style.width = width;
+  const toggleLabel = complete ? "Reset watch progress" : "Mark as watched";
+  setAttr(parts.watchedToggle, "title", toggleLabel);
+  setAttr(parts.watchedToggle, "aria-label", toggleLabel);
+
+  setAttr(parts.link, "title", video.title);
+  setAttr(parts.link, "aria-label", `Open ${video.title}`);
+  // Compared before writing: assigning an image its own address again can
+  // make the browser fetch and repaint it.
+  setAttr(parts.thumb, "src", video.thumbnailUrl);
+  setAttr(parts.avatar, "src", video.channelAvatarUrl || "");
+  setText(parts.title, video.title);
+  setText(parts.channelLine, `${video.channelName} · ${relativeTime(video.publishedAt)}`);
 }
 
 init();

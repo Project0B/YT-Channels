@@ -178,12 +178,16 @@ async function fetchPage(url) {
  * @param {string} inputUrl
  * @returns {Promise<{channelId: string, name: string, avatarUrl: string, sourceUrl: string}>}
  */
-// Matches /watch, youtu.be/, and /shorts/ links — all "video-shaped" pages
-// whose og:title/og:image describe the video, not the channel (see the
+// Matches /watch, youtu.be/, /shorts/ and /live/ links — all "video-shaped"
+// pages whose og:title/og:image describe the video, not the channel (see the
 // isChannelShapedPage comment below). Shorts URLs were originally missed
 // here, which mislabeled a channel added via a Shorts link with that
-// Short's own thumbnail/title.
-const VIDEO_URL_RE = /\/watch\?|youtu\.be\/|\/shorts\//i;
+// Short's own thumbnail/title. /live/<id> — what YouTube's Share button gives
+// for a stream or premiere — was missed too, and since its page names the
+// video in every place a channel page names its owner, such a link could not
+// be resolved at all. Only a path that *starts* with /live/ is a video:
+// /@handle/live is the channel's own Live tab.
+const VIDEO_URL_RE = /\/watch\?|youtu\.be\/|\/shorts\/|^https?:\/\/[^/]+\/live\//i;
 
 async function resolveChannelUrl(inputUrl) {
   const normalized = normalizeInputUrl(inputUrl);

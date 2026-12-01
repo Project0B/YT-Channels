@@ -40,20 +40,18 @@ function genId(prefix) {
   return `${prefix}_${out}`;
 }
 
+// A fresh install has no stored config until its first change. Writing the
+// default here, as this once did, was a write outside the config's queue
+// (below): a page asking for the config could overwrite a change that had just
+// been saved.
 async function getConfig() {
   const result = await browser.storage.local.get(STORAGE_KEYS.CONFIG);
   const config = result[STORAGE_KEYS.CONFIG];
-  if (!config) {
-    // Deep-clone rather than shallow-spread: a shallow `{ ...DEFAULT_CONFIG }`
-    // still shares the same `.categories`/`.channels` array instances as the
-    // module-level DEFAULT_CONFIG, so the first config-mutating handler to
-    // `.push()` onto them (CREATE_CATEGORY, SAVE_CHANNEL, etc.) would mutate
-    // the shared default in place.
-    const fresh = structuredClone(DEFAULT_CONFIG);
-    await setConfig(fresh);
-    return fresh;
-  }
-  return config;
+  // Deep-clone rather than shallow-spread: a shallow `{ ...DEFAULT_CONFIG }`
+  // still shares the same `.categories`/`.channels` array instances as the
+  // module-level DEFAULT_CONFIG, so the first change to `.push()` onto them
+  // would mutate the shared default in place.
+  return config || structuredClone(DEFAULT_CONFIG);
 }
 
 async function setConfig(config) {
@@ -102,6 +100,28 @@ function writeSerializer() {
 // handleGetCategoryFeed() in background.js writes one cache entry per channel
 // from parallel runWithConcurrency() workers.
 const enqueueCacheWrite = writeSerializer();
+
+// `config` is changed by about ten message handlers, and nothing stops their
+// messages overlapping: two Manage tabs, the Manage page and an import, or
+// category chips clicked in quick succession. Ten simultaneous "create
+// category" messages used to store two categories.
+const enqueueConfigWrite = writeSerializer();
+
+/**
+ * Changes the stored config one writer at a time. `change` gets the current
+ * config to modify in place and returns the handler's reply; the config is
+ * saved afterwards unless that reply carries an `error`, which means nothing
+ * was changed.
+ * @param {(config: object) => object} change
+ */
+function updateConfig(change) {
+  return enqueueConfigWrite(async () => {
+    const config = await getConfig();
+    const reply = change(config);
+    if (!reply || !reply.error) await setConfig(config);
+    return reply;
+  });
+}
 
 async function writeCacheEntry(channelId, entry) {
   const cache = await getCache();
@@ -243,7 +263,7 @@ const Storage = {
   DEFAULT_SETTINGS,
   genId,
   getConfig,
-  setConfig,
+  updateConfig,
   getCache,
   setCache,
   getCacheEntry,

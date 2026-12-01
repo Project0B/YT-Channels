@@ -614,108 +614,98 @@ async function handleMessage(message) {
     }
 
     case "SAVE_CHANNEL": {
-      const config = await Storage.getConfig();
       const { channelId, name, avatarUrl, sourceUrl, categoryIds } = message.channel;
-      const existingIndex = config.channels.findIndex((c) => c.channelId === channelId);
-      const record = {
-        channelId,
-        name,
-        avatarUrl,
-        sourceUrl,
-        categoryIds: categoryIds || [],
-        addedAt: existingIndex >= 0 ? config.channels[existingIndex].addedAt : new Date().toISOString(),
-      };
-      if (existingIndex >= 0) {
-        config.channels[existingIndex] = record;
-      } else {
-        config.channels.push(record);
-      }
-      await Storage.setConfig(config);
-      return { config };
+      return Storage.updateConfig((config) => {
+        const existingIndex = config.channels.findIndex((c) => c.channelId === channelId);
+        const record = {
+          channelId,
+          name,
+          avatarUrl,
+          sourceUrl,
+          categoryIds: categoryIds || [],
+          addedAt: existingIndex >= 0 ? config.channels[existingIndex].addedAt : new Date().toISOString(),
+        };
+        if (existingIndex >= 0) {
+          config.channels[existingIndex] = record;
+        } else {
+          config.channels.push(record);
+        }
+        return { config };
+      });
     }
 
-    case "UPDATE_CHANNEL_CATEGORIES": {
-      const config = await Storage.getConfig();
-      const channel = config.channels.find((c) => c.channelId === message.channelId);
-      if (!channel) return { error: "Channel not found" };
-      channel.categoryIds = message.categoryIds || [];
-      await Storage.setConfig(config);
-      return { config };
-    }
+    case "UPDATE_CHANNEL_CATEGORIES":
+      return Storage.updateConfig((config) => {
+        const channel = config.channels.find((c) => c.channelId === message.channelId);
+        if (!channel) return { error: "Channel not found" };
+        channel.categoryIds = message.categoryIds || [];
+        return { config };
+      });
 
     case "REMOVE_CHANNEL": {
-      const config = await Storage.getConfig();
-      config.channels = config.channels.filter((c) => c.channelId !== message.channelId);
-      await Storage.setConfig(config);
-      await Storage.retainCacheFor(config.channels.map((c) => c.channelId));
-      return { config };
+      const reply = await Storage.updateConfig((config) => {
+        config.channels = config.channels.filter((c) => c.channelId !== message.channelId);
+        return { config };
+      });
+      await Storage.retainCacheFor(reply.config.channels.map((c) => c.channelId));
+      return reply;
     }
 
-    case "CREATE_CATEGORY": {
-      const config = await Storage.getConfig();
-      const name = (message.name || "").trim();
-      if (!name) return { error: "Category name can't be empty" };
-      const dup = config.categories.some((c) => c.name.toLowerCase() === name.toLowerCase());
-      if (dup) return { error: "A category with that name already exists" };
-      const category = {
-        id: Storage.genId("cat"),
-        name,
-        // One past the highest order in use, not the number of categories:
-        // deleting a category used to leave a gap, so `length` could equal an
-        // order already taken and the new category would sort into the middle
-        // of the tab bar instead of onto the end.
-        order: config.categories.reduce((max, c) => Math.max(max, Number(c.order) || 0), -1) + 1,
-      };
-      config.categories.push(category);
-      await Storage.setConfig(config);
-      return { config, category };
-    }
+    case "CREATE_CATEGORY":
+      return Storage.updateConfig((config) => {
+        const name = (message.name || "").trim();
+        if (!name) return { error: "Category name can't be empty" };
+        const dup = config.categories.some((c) => c.name.toLowerCase() === name.toLowerCase());
+        if (dup) return { error: "A category with that name already exists" };
+        const category = { id: Storage.genId("cat"), name, order: nextCategoryOrder(config) };
+        config.categories.push(category);
+        return { config, category };
+      });
 
-    case "RENAME_CATEGORY": {
-      const config = await Storage.getConfig();
-      const name = (message.name || "").trim();
-      if (!name) return { error: "Category name can't be empty" };
-      const dup = config.categories.some(
-        (c) => c.id !== message.categoryId && c.name.toLowerCase() === name.toLowerCase()
-      );
-      if (dup) return { error: "A category with that name already exists" };
-      const category = config.categories.find((c) => c.id === message.categoryId);
-      if (!category) return { error: "Category not found" };
-      category.name = name;
-      await Storage.setConfig(config);
-      return { config };
-    }
+    case "RENAME_CATEGORY":
+      return Storage.updateConfig((config) => {
+        const name = (message.name || "").trim();
+        if (!name) return { error: "Category name can't be empty" };
+        const dup = config.categories.some(
+          (c) => c.id !== message.categoryId && c.name.toLowerCase() === name.toLowerCase()
+        );
+        if (dup) return { error: "A category with that name already exists" };
+        const category = config.categories.find((c) => c.id === message.categoryId);
+        if (!category) return { error: "Category not found" };
+        category.name = name;
+        return { config };
+      });
 
     case "DELETE_CATEGORY": {
-      const config = await Storage.getConfig();
-      config.categories = config.categories.filter((c) => c.id !== message.categoryId);
-      // Close the gap the removed category leaves, so the sequence stays dense
-      // and orders that are already duplicated heal on the next delete.
-      config.categories.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-      config.categories.forEach((c, index) => {
-        c.order = index;
+      const reply = await Storage.updateConfig((config) => {
+        config.categories = config.categories.filter((c) => c.id !== message.categoryId);
+        // Close the gap the removed category leaves, so the sequence stays dense
+        // and orders that are already duplicated heal on the next delete.
+        config.categories.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+        config.categories.forEach((c, index) => {
+          c.order = index;
+        });
+        for (const channel of config.channels) {
+          channel.categoryIds = channel.categoryIds.filter((id) => id !== message.categoryId);
+        }
+        return { config };
       });
-      for (const channel of config.channels) {
-        channel.categoryIds = channel.categoryIds.filter((id) => id !== message.categoryId);
-      }
-      await Storage.setConfig(config);
       const settings = await Storage.getSettings();
       if (settings.lastViewedCategoryId === message.categoryId) {
         await Storage.updateSettings({ lastViewedCategoryId: null });
       }
-      return { config };
+      return reply;
     }
 
-    case "REORDER_CATEGORIES": {
-      const config = await Storage.getConfig();
-      const orderIndex = new Map(message.orderedIds.map((id, idx) => [id, idx]));
-      config.categories.forEach((c) => {
-        if (orderIndex.has(c.id)) c.order = orderIndex.get(c.id);
+    case "REORDER_CATEGORIES":
+      return Storage.updateConfig((config) => {
+        const orderIndex = new Map(message.orderedIds.map((id, idx) => [id, idx]));
+        config.categories.forEach((c) => {
+          if (orderIndex.has(c.id)) c.order = orderIndex.get(c.id);
+        });
+        config.categories.sort((a, b) => a.order - b.order);
+        return { config };
       });
-      config.categories.sort((a, b) => a.order - b.order);
-      await Storage.setConfig(config);
-      return { config };
-    }
 
     case "EXPORT_CONFIG": {
       const config = await Storage.getConfig();
@@ -815,101 +805,108 @@ function validateImportShape(data) {
   return null;
 }
 
+// Where a new category goes: one past the highest order in use, not the number
+// of categories. Deletes before 1.2.2 left gaps, and a file exported from such
+// a library carries them into another one, so `length` can equal an order
+// already taken and the new category would sort into the middle of the tab bar
+// instead of onto the end. Every path that creates a category uses this.
+function nextCategoryOrder(config) {
+  return config.categories.reduce((max, c) => Math.max(max, Number(c.order) || 0), -1) + 1;
+}
+
 async function importConfig(data, mode) {
   const error = validateImportShape(data);
   if (error) return { error };
 
   if (mode === "replace") {
-    const config = {
-      schemaVersion: Storage.CURRENT_SCHEMA_VERSION,
-      categories: data.categories,
-      channels: data.channels,
-    };
-    await Storage.setConfig(config);
-    await Storage.retainCacheFor(config.channels.map((c) => c.channelId));
-    return { config };
+    const reply = await Storage.updateConfig((config) => {
+      config.schemaVersion = Storage.CURRENT_SCHEMA_VERSION;
+      config.categories = data.categories;
+      config.channels = data.channels;
+      return { config };
+    });
+    await Storage.retainCacheFor(reply.config.channels.map((c) => c.channelId));
+    return reply;
   }
 
   // Merge: categories matched by name (case-insensitive) reuse local id;
   // channels matched by channelId are left untouched if already present.
-  const config = await Storage.getConfig();
-  const nameToLocalId = new Map(config.categories.map((c) => [c.name.toLowerCase(), c.id]));
-  const importIdToLocalId = new Map();
+  return Storage.updateConfig((config) => {
+    const nameToLocalId = new Map(config.categories.map((c) => [c.name.toLowerCase(), c.id]));
+    const importIdToLocalId = new Map();
 
-  for (const importedCat of data.categories) {
-    const lower = importedCat.name.toLowerCase();
-    if (nameToLocalId.has(lower)) {
-      importIdToLocalId.set(importedCat.id, nameToLocalId.get(lower));
-    } else {
-      const newCat = { id: Storage.genId("cat"), name: importedCat.name, order: config.categories.length };
-      config.categories.push(newCat);
-      nameToLocalId.set(lower, newCat.id);
-      importIdToLocalId.set(importedCat.id, newCat.id);
+    for (const importedCat of data.categories) {
+      const lower = importedCat.name.toLowerCase();
+      if (nameToLocalId.has(lower)) {
+        importIdToLocalId.set(importedCat.id, nameToLocalId.get(lower));
+      } else {
+        const newCat = { id: Storage.genId("cat"), name: importedCat.name, order: nextCategoryOrder(config) };
+        config.categories.push(newCat);
+        nameToLocalId.set(lower, newCat.id);
+        importIdToLocalId.set(importedCat.id, newCat.id);
+      }
     }
-  }
 
-  const existingChannelIds = new Set(config.channels.map((c) => c.channelId));
-  for (const importedChannel of data.channels) {
-    if (existingChannelIds.has(importedChannel.channelId)) continue;
-    config.channels.push({
-      ...importedChannel,
-      categoryIds: importedChannel.categoryIds.map((cid) => importIdToLocalId.get(cid)).filter(Boolean),
-    });
-  }
-
-  await Storage.setConfig(config);
-  return { config };
+    const existingChannelIds = new Set(config.channels.map((c) => c.channelId));
+    for (const importedChannel of data.channels) {
+      if (existingChannelIds.has(importedChannel.channelId)) continue;
+      config.channels.push({
+        ...importedChannel,
+        categoryIds: importedChannel.categoryIds.map((cid) => importIdToLocalId.get(cid)).filter(Boolean),
+      });
+    }
+    return { config };
+  });
 }
 
 // Commits an already-resolved, already-previewed category import
 // (ROADMAP.md §A.2). `channels` are full resolved records
 // ({channelId, name, avatarUrl, sourceUrl}), not identifiers — resolution
 // already happened during the RESOLVE_CATEGORY_IMPORT preview step.
-async function commitCategoryImport(categoryName, channels, collisionMode) {
-  const config = await Storage.getConfig();
-  const lowerName = categoryName.trim().toLowerCase();
-  let targetCategory = config.categories.find((c) => c.name.toLowerCase() === lowerName);
+function commitCategoryImport(categoryName, channels, collisionMode) {
+  return Storage.updateConfig((config) => {
+    const lowerName = categoryName.trim().toLowerCase();
+    let targetCategory = config.categories.find((c) => c.name.toLowerCase() === lowerName);
 
-  if (targetCategory && collisionMode === "new") {
-    let suffix = 2;
-    let candidateName = `${categoryName} (${suffix})`;
-    while (config.categories.some((c) => c.name.toLowerCase() === candidateName.toLowerCase())) {
-      suffix++;
-      candidateName = `${categoryName} (${suffix})`;
-    }
-    targetCategory = { id: Storage.genId("cat"), name: candidateName, order: config.categories.length };
-    config.categories.push(targetCategory);
-  } else if (!targetCategory) {
-    targetCategory = { id: Storage.genId("cat"), name: categoryName, order: config.categories.length };
-    config.categories.push(targetCategory);
-  }
-  // else: targetCategory already exists and collisionMode === "merge" — reuse it as-is.
-
-  // Deliberate divergence from importConfig()'s merge semantics above: that
-  // merge never touches an existing channel's categoryIds. Importing a
-  // category means "put these channels in this category", so an existing
-  // channel gets the category added to it rather than being left alone
-  // (ROADMAP.md §A.2's "deliberate divergence" note).
-  for (const ch of channels) {
-    const existing = config.channels.find((c) => c.channelId === ch.channelId);
-    if (existing) {
-      if (!existing.categoryIds.includes(targetCategory.id)) {
-        existing.categoryIds.push(targetCategory.id);
+    if (targetCategory && collisionMode === "new") {
+      let suffix = 2;
+      let candidateName = `${categoryName} (${suffix})`;
+      while (config.categories.some((c) => c.name.toLowerCase() === candidateName.toLowerCase())) {
+        suffix++;
+        candidateName = `${categoryName} (${suffix})`;
       }
-    } else {
-      config.channels.push({
-        channelId: ch.channelId,
-        name: ch.name,
-        avatarUrl: ch.avatarUrl,
-        sourceUrl: ch.sourceUrl,
-        categoryIds: [targetCategory.id],
-        addedAt: new Date().toISOString(),
-      });
+      targetCategory = { id: Storage.genId("cat"), name: candidateName, order: nextCategoryOrder(config) };
+      config.categories.push(targetCategory);
+    } else if (!targetCategory) {
+      targetCategory = { id: Storage.genId("cat"), name: categoryName, order: nextCategoryOrder(config) };
+      config.categories.push(targetCategory);
     }
-  }
+    // else: targetCategory already exists and collisionMode === "merge" — reuse it as-is.
 
-  await Storage.setConfig(config);
-  return { config };
+    // Deliberate divergence from importConfig()'s merge semantics above: that
+    // merge never touches an existing channel's categoryIds. Importing a
+    // category means "put these channels in this category", so an existing
+    // channel gets the category added to it rather than being left alone
+    // (ROADMAP.md §A.2's "deliberate divergence" note).
+    for (const ch of channels) {
+      const existing = config.channels.find((c) => c.channelId === ch.channelId);
+      if (existing) {
+        if (!existing.categoryIds.includes(targetCategory.id)) {
+          existing.categoryIds.push(targetCategory.id);
+        }
+      } else {
+        config.channels.push({
+          channelId: ch.channelId,
+          name: ch.name,
+          avatarUrl: ch.avatarUrl,
+          sourceUrl: ch.sourceUrl,
+          categoryIds: [targetCategory.id],
+          addedAt: new Date().toISOString(),
+        });
+      }
+    }
+    return { config };
+  });
 }
 
 browser.runtime.onMessage.addListener((message) => handleMessage(message));

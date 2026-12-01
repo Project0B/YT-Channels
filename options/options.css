@@ -389,18 +389,47 @@ button.danger {
   margin-bottom: 10px;
 }
 
+/* Four settings, so two to a row, or one where two will not fit: auto-fit
+   would happily lay them out three over one. That breakpoint follows the
+   card's own width, not the window's, because the sidebar folds away below
+   700px and the card gets wider as the window gets narrower. */
+#settings-section {
+  container-type: inline-size;
+}
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   margin-bottom: 12px;
 }
+@container (min-width: 300px) {
+  .settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* All four in one row only in an ultra-wide window — a maximised 21:9 or
+   32:9 monitor. The page is capped at 900px, so the card is no wider there;
+   this is about how the page sits on such a screen, which is why it asks the
+   window rather than the card. A 1920×1080 or 2560×1440 screen, or a wide
+   window with the developer tools docked below, stays two by two. */
+@media (min-width: 2000px) and (min-aspect-ratio: 11/5) {
+  .settings-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+/* A label that wraps onto a second line must not push its input below its
+   neighbours': the inputs sit at the bottom of the row instead. */
 .settings-grid label {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 4px;
   font-size: 13px;
   color: var(--text-secondary);
+}
+.settings-grid input {
+  flex: none;
+  min-width: 0;
 }
 
 .saved-text {
