@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YT Channels",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "description": "Curated category feeds for the YouTube channels you follow — grouped, on-demand, no algorithm.",
   "author": "Project B",
   "icons": {
