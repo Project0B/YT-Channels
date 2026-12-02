@@ -13,6 +13,7 @@ YouTube subscriptions give you one giant undifferentiated feed, and playlists do
 - Shorts are excluded automatically — you only see regular uploads, and a failed update never brings Shorts back or replaces your last good list.
 - Feeds are fetched only for the category you actually open, not all your channels at once, and are cached locally so switching back is instant.
 - A progress bar on each video shows how far you've watched it (tracked while you watch on youtube.com in this browser), and a corner button marks a video as watched or resets it.
+- Queue up videos from any category and play them in one go: YouTube opens them as a playlist called "Queue" and plays them in order.
 - Open a category in the Manage page to see and edit its channels, or share just that category with someone else as a small file.
 - Fully local: no account, no cloud sync, no telemetry. Your categories and channel list can be exported to a plain text/JSON file and re-imported on another machine whenever you want; imports show a preview before anything is saved.
 
@@ -21,17 +22,19 @@ No API key, no setup beyond installing and adding channels.
 ## Install
 
 - **From Mozilla Add-ons**: [YT Channels add-on](https://addons.mozilla.org/en-US/firefox/addon/yt-channels/)
-- **Temporary/dev install (Firefox)**: clone this repo, open `about:debugging#/runtime/this-firefox` in Firefox, click **Load Temporary Add-on**, and select `manifest.json` from this folder.
+- **From the Chrome Web Store**: [YT Channels extension](https://chromewebstore.google.com/detail/yt-channels/acomkljaimfejdnleeccnejljpjpacdj) (Chrome 148 or newer). Chrome hides new extensions in the puzzle-piece menu next to the address bar: pin YT Channels there to get its toolbar button.
 - **From Microsoft Edge Add-ons**: [YT Channels add-on](https://microsoftedge.microsoft.com/addons/detail/yt-channels/anlohjconpaencliifaaloebbgahaeef) (Edge 148 or newer)
-- **Chrome (148 or newer)**: not in the Chrome Web Store yet. Build the Chromium package with `node tools/package.mjs chromium --dev` (see [Packaging](#packaging)), open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the `dist/chromium` folder. Chrome hides new extensions in the puzzle-piece menu next to the address bar: pin YT Channels there to get its toolbar button.
+- **Temporary/dev install (Firefox)**: clone this repo, open `about:debugging#/runtime/this-firefox` in Firefox, click **Load Temporary Add-on**, and select `manifest.json` from this folder.
+- **Temporary/dev install (Chrome or Edge)**: build the Chromium package with `node tools/package.mjs chromium --dev` (see [Packaging](#packaging)), open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the `dist/chromium` folder.
 
 ## Known limitations
 
 - YouTube's RSS feeds cap at the 15 most recent uploads per channel — a channel that posts more than 15 times between visits will show gaps, not a full history.
 - Live streams/premieres don't show up for channels that also have regular uploads, as a side effect of the feed used to filter Shorts out. Channels with no regular uploads at all show their streams instead, and channels that only post Shorts show nothing.
 - YouTube's feed service is unreliable for some channels, more often smaller ones: it answers a request with an error and the same request with the video list moments later. A category tries a failed channel again before reporting it, and keeps showing that channel's previous videos meanwhile, but some updates still fail. Pressing Refresh again usually clears them.
+- The Queue plays through a YouTube playlist link that is not an official API, at most 50 videos at a time. If YouTube ever drops that link, Play stops working; every video still opens normally.
 - Watch progress is only recorded for videos you watch in this browser. There is no cloud sync or automatic background notifications in this version.
-- Requires Firefox 140 or newer, or Chrome/Edge 148 or newer for the Chromium build (checked automatically on Chrome and Edge 153; not yet in the Chrome Web Store). Firefox for Android, Safari and Opera are not supported.
+- Requires Firefox 140 or newer, or Chrome/Edge 148 or newer for the Chromium build (checked automatically on Chrome and Edge 158). Firefox for Android, Safari and Opera are not supported.
 
 ## Privacy
 

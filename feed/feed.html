@@ -31,6 +31,14 @@
     <div id="empty-state" class="empty-state hidden"></div>
   </main>
 
+  <div id="queue-controls" class="queue-controls hidden">
+    <button id="clear-queue" class="clear-queue" type="button" aria-label="Clear queue" title="Clear queue"><span data-icon="x"></span></button>
+    <a id="play-queue" class="play-queue" target="_blank" rel="noopener">
+      <span data-icon="list-video"></span>
+      <span id="queue-count" class="queue-count" aria-hidden="true"></span>
+    </a>
+  </div>
+
   <script src="../common/icons.js"></script>
   <script src="../common/diagnostics.js"></script>
   <script src="feed.js"></script>

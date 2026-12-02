@@ -56,6 +56,8 @@ const ICON_PATHS = {
   "chevron-down": ["m6 9 6 6 6-6"],
   "arrow-left": ["m12 19-7-7 7-7", "M19 12H5"],
   "arrow-right": ["M5 12h14", "m12 5 7 7-7 7"],
+  "list-plus": ["M11 12H3", "M16 6H3", "M16 18H3", "M18 9v6", "M21 12h-6"],
+  "list-video": ["M12 12H3", "M16 6H3", "M12 18H3", "m16 12 5 3-5 3v-6Z"],
 };
 
 // Sized by CSS (.icon, 1em) and coloured by the surrounding text colour.

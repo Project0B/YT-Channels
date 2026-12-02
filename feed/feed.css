@@ -110,6 +110,116 @@ body {
 .refresh-icon {
   display: inline-block;
 }
+
+/* The Queue's Play button floats in the bottom-right corner, shown only while
+   the Queue has videos in it (feed.js), with a small Clear button beside it. */
+.queue-controls {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  animation: queue-pop 0.18s ease-out;
+}
+@keyframes queue-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+.play-queue {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 24px;
+  text-decoration: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.play-queue:hover {
+  filter: brightness(1.1);
+  transform: scale(1.06);
+}
+/* The Queue's length, as a badge on the button's top-right edge. */
+.queue-count {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  background: var(--progress-bar);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 22px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.clear-queue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 15px;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  /* At rest the corner holds only the round button; Clear slides out beside
+     it while the pointer is over the pair or keyboard focus is in it. Only
+     keyboard focus counts (:focus-visible): Chromium leaves focus on the
+     Play button after a click, which would otherwise keep Clear out. */
+  opacity: 0;
+  transform: translateX(8px);
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.queue-controls:hover .clear-queue,
+.queue-controls:has(:focus-visible) .clear-queue {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.clear-queue:hover {
+  background: var(--chip-bg);
+  color: var(--text);
+}
+.play-queue:focus-visible,
+.clear-queue:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+body.queue-open .content-area {
+  padding-bottom: 112px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .queue-controls {
+    animation: none;
+  }
+  .play-queue,
+  .clear-queue {
+    transition: none;
+  }
+  .clear-queue {
+    transform: none;
+  }
+  .play-queue:hover {
+    transform: none;
+  }
+}
 .refresh-icon.spinning {
   animation: spin 0.9s linear infinite;
 }
@@ -209,7 +319,12 @@ body {
   outline-offset: 3px;
 }
 
-.watched-toggle {
+/* The card's two buttons sit stacked in the thumbnail's top-right corner, as
+   YouTube stacks its own thumbnail buttons, and show while the card is
+   hovered or focused — or for good once they mean something: a Completed
+   video, a queued one. */
+.watched-toggle,
+.queue-toggle {
   position: absolute;
   top: 8px;
   right: 8px;
@@ -228,16 +343,45 @@ body {
   opacity: 0;
   transition: opacity 0.15s ease;
 }
+.queue-toggle {
+  top: 40px;
+}
 .video-card:hover .watched-toggle,
 .video-card:focus-within .watched-toggle,
-.video-card.completed .watched-toggle {
+.video-card.completed .watched-toggle,
+.video-card:hover .queue-toggle,
+.video-card:focus-within .queue-toggle,
+.queue-toggle.queued {
   opacity: 1;
 }
-.video-card.completed .watched-toggle {
+.video-card.completed .watched-toggle,
+.queue-toggle.queued {
   background: var(--accent);
 }
-.watched-toggle:hover {
+.watched-toggle:hover,
+.queue-toggle:hover {
   background: var(--accent);
+}
+
+/* Queued, the button shows the video's place in the Queue, widening into a
+   pill (towards the left) once the number has more digits than fit. */
+.queue-position {
+  display: none;
+  font-size: 12px;
+  font-weight: 700;
+}
+.queue-toggle.queued {
+  width: auto;
+  min-width: 26px;
+  padding: 0 7px;
+  border-radius: 13px;
+  color: var(--accent-text);
+}
+.queue-toggle.queued .icon {
+  display: none;
+}
+.queue-toggle.queued .queue-position {
+  display: block;
 }
 
 .video-thumb-wrap {

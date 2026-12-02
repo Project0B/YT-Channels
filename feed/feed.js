@@ -62,6 +62,70 @@ async function init() {
   });
 
   $("manage-link").addEventListener("click", focusManageOnPlainClick);
+  setupQueueControls();
+  followManageChanges();
+}
+
+// ---------------------------------------------------------------------------
+// Keeping up with the Manage page
+// ---------------------------------------------------------------------------
+
+// The page reads the config once, when it opens, so a Channel added or a
+// Category created, renamed or deleted in Manage left an already-open Feed tab
+// showing the old tabs and videos until it was reloaded by hand (only Manage's
+// "Open Feed" link reloads it). It now follows the stored config itself.
+//
+// storage.onChanged fires here for every write, including this page's own (the
+// last viewed tab), the cache during a Load and watch progress while a video
+// plays, so only the config and the two settings that change what the page
+// shows are acted on. An import writes the config several times in a row, so a
+// burst of writes is handled once, after it settles.
+const MANAGE_CHANGE_SETTLE_MS = 250;
+const SETTINGS_SHOWN = ["maxVideosPerRow", "videosPerCategoryLimit"];
+let manageChangeTimer = null;
+
+function followManageChanges() {
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    const settingShown =
+      changes.settings && SETTINGS_SHOWN.some((key) => changes.settings.oldValue?.[key] !== changes.settings.newValue?.[key]);
+    if (!changes.config && !settingShown) return;
+    clearTimeout(manageChangeTimer);
+    manageChangeTimer = setTimeout(applyManageChanges, MANAGE_CHANGE_SETTLE_MS);
+  });
+}
+
+// The Channels the open category shows, as far as its cards are concerned.
+function shownChannelsKey() {
+  return JSON.stringify(
+    channelsForCategoryClient(state.activeCategoryId).map((c) => [c.channelId, c.name, c.avatarUrl])
+  );
+}
+
+async function applyManageChanges() {
+  const [{ config }, { settings }] = await Promise.all([send("GET_CONFIG"), send("GET_SETTINGS")]);
+  const channelsBefore = shownChannelsKey();
+  const limitBefore = state.settings.videosPerCategoryLimit;
+  state.config = config;
+  state.settings = settings;
+  document.documentElement.style.setProperty("--max-columns", settings.maxVideosPerRow);
+
+  const tabs = buildTabs();
+  if (!tabs.some((t) => t.id === state.activeCategoryId)) {
+    // The Category on screen is gone (deleted, or Uncategorized emptied): show
+    // All, as the page does when it opens on a Category that no longer exists.
+    state.activeCategoryId = "all";
+    renderTabs(tabs);
+    loadCategory("all", false);
+    return;
+  }
+  renderTabs(tabs);
+  if (shownChannelsKey() !== channelsBefore || settings.videosPerCategoryLimit !== limitBefore) {
+    // The cards already on screen stay while the Load runs, as on Refresh:
+    // most of them are still right, and it reads from the cache, so it is
+    // quick. Only the Channels that changed are fetched.
+    loadCategory(state.activeCategoryId, false, { keepCards: true });
+  }
 }
 
 // A real <a href> (see the video-card links below for the same reasoning)
@@ -100,7 +164,15 @@ function buildTabs() {
   return tabs;
 }
 
+// What the tab bar was last drawn from, so an unchanged bar is left alone
+// (redrawing it would scroll a long one back to its start). Which tab is active
+// is not part of it: a click moves the highlight itself.
+let renderedTabsKey = null;
+
 function renderTabs(tabs) {
+  const key = JSON.stringify(tabs);
+  if (key === renderedTabsKey) return;
+  renderedTabsKey = key;
   const nav = $("category-tabs");
   nav.replaceChildren();
   for (const tab of tabs) {
@@ -129,7 +201,10 @@ function setRefreshSpinning(spinning) {
   $("refresh-button").disabled = spinning;
 }
 
-function loadCategory(categoryId, forceRefresh) {
+// `keepCards` leaves the cards on screen while the Load runs instead of
+// showing the loading placeholders, for a Load that updates the category in
+// place rather than opening it.
+function loadCategory(categoryId, forceRefresh, { keepCards = false } = {}) {
   bannerDismissed = false;
   hideBanner();
   marksThisLoad.clear();
@@ -147,7 +222,7 @@ function loadCategory(categoryId, forceRefresh) {
   clearEmptyState();
   setRefreshSpinning(true);
 
-  if (!forceRefresh) {
+  if (!forceRefresh && !(keepCards && $("video-grid").querySelector(".video-card[data-video-id]"))) {
     renderSkeleton(Math.min(channelCount * 2, 12));
   }
 
@@ -468,6 +543,17 @@ function createVideoCard(video) {
     send("TOGGLE_WATCHED", { videoId: shown.videoId, watched: next });
   });
 
+  // Puts the video in the Queue or takes it out. A queued card shows its
+  // place in the Queue instead of the icon, and keeps showing it without
+  // being hovered.
+  const queueToggle = document.createElement("button");
+  queueToggle.type = "button";
+  queueToggle.className = "queue-toggle";
+  const queuePosition = document.createElement("span");
+  queuePosition.className = "queue-position";
+  queueToggle.append(createIcon("list-plus"), queuePosition);
+  queueToggle.addEventListener("click", () => toggleQueued(cardParts.get(card).video.videoId));
+
   const meta = document.createElement("div");
   meta.className = "video-meta";
   const avatar = document.createElement("img");
@@ -485,9 +571,20 @@ function createVideoCard(video) {
 
   meta.append(avatar, text);
   link.append(thumbWrap, meta);
-  card.append(link, watchedToggle);
+  card.append(link, watchedToggle, queueToggle);
 
-  cardParts.set(card, { link, thumb, progressBar, watchedToggle, avatar, title, channelLine, video });
+  cardParts.set(card, {
+    link,
+    thumb,
+    progressBar,
+    watchedToggle,
+    queueToggle,
+    queuePosition,
+    avatar,
+    title,
+    channelLine,
+    video,
+  });
   updateVideoCard(card, video);
   return card;
 }
@@ -516,6 +613,104 @@ function updateVideoCard(card, incoming) {
   setAttr(parts.avatar, "src", video.channelAvatarUrl || "");
   setText(parts.title, video.title);
   setText(parts.channelLine, `${video.channelName} · ${relativeTime(video.publishedAt)}`);
+  renderQueueToggle(parts);
+}
+
+// ---------------------------------------------------------------------------
+// Queue
+// ---------------------------------------------------------------------------
+
+// YouTube's own queue lives inside one open YouTube tab, and every video
+// opened from here starts a new tab with an empty one, so it cannot be filled
+// from this page. The Queue is kept here instead and handed to YouTube in one
+// go: /watch_videos?video_ids=… is YouTube's link that turns a list of videos
+// into a temporary playlist, opened at the first one and played in order, and
+// `title` names that playlist (without it YouTube shows "Untitled List"). It
+// is not a documented API, but it has worked for years. Measured 2026-12-02:
+// one link carries at most 50 videos and silently drops the rest; once open,
+// YouTube's own "Add to queue" still adds to it.
+const QUEUE_LINK_LIMIT = 50;
+const QUEUE_PLAYLIST_TITLE = "Queue";
+const QUEUE_STORAGE_KEY = "queue";
+const VIDEO_ID_RE = /^[\w-]{11}$/;
+
+// The Queue belongs to this Feed tab, as YouTube's belongs to its own tab: it
+// survives switching categories and reloading the page, and ends with the tab.
+let queue = readStoredQueue();
+
+function readStoredQueue() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(QUEUE_STORAGE_KEY));
+    if (Array.isArray(stored)) {
+      return [...new Set(stored.filter((id) => typeof id === "string" && VIDEO_ID_RE.test(id)))];
+    }
+  } catch (e) {
+    // Storage blocked or the entry unreadable: start with an empty Queue.
+  }
+  return [];
+}
+
+function setQueue(next) {
+  queue = next;
+  try {
+    sessionStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
+  } catch (e) {
+    // Not kept across a reload, but the Queue still works while the page is open.
+  }
+  renderQueue();
+}
+
+function toggleQueued(videoId) {
+  setQueue(queue.includes(videoId) ? queue.filter((id) => id !== videoId) : [...queue, videoId]);
+}
+
+function setupQueueControls() {
+  // Videos handed to YouTube leave the Queue, so the next Play starts with
+  // whatever was queued after them. The browser reads the link's address only
+  // after this listener returns, so trimming the Queue (which rewrites that
+  // address) waits a moment. A middle click opens the link too.
+  const played = (e) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    const sent = new Set(queue.slice(0, QUEUE_LINK_LIMIT));
+    setTimeout(() => setQueue(queue.filter((id) => !sent.has(id))), 0);
+  };
+  $("play-queue").addEventListener("click", played);
+  $("play-queue").addEventListener("auxclick", played);
+  $("clear-queue").addEventListener("click", () => setQueue([]));
+  renderQueue();
+}
+
+// The Play button floats in the bottom-right corner while the Queue has
+// anything in it, with the Queue's length on a badge.
+function renderQueue() {
+  const empty = queue.length === 0;
+  $("queue-controls").classList.toggle("hidden", empty);
+  // Room under the last row of cards, so the button never sits on top of it.
+  document.body.classList.toggle("queue-open", !empty);
+  const batch = queue.slice(0, QUEUE_LINK_LIMIT);
+  if (batch.length > 0) {
+    const ids = batch.join(",");
+    const title = encodeURIComponent(QUEUE_PLAYLIST_TITLE);
+    setAttr($("play-queue"), "href", `https://www.youtube.com/watch_videos?video_ids=${ids}&title=${title}`);
+  }
+  const label =
+    queue.length > QUEUE_LINK_LIMIT ? `Play the next ${QUEUE_LINK_LIMIT} of ${queue.length} in the queue` : `Play queue (${queue.length})`;
+  setAttr($("play-queue"), "title", label);
+  setAttr($("play-queue"), "aria-label", label);
+  setText($("queue-count"), queue.length > 99 ? "99+" : String(queue.length));
+  for (const card of $("video-grid").children) {
+    const parts = cardParts.get(card);
+    if (parts) renderQueueToggle(parts);
+  }
+}
+
+function renderQueueToggle(parts) {
+  const position = queue.indexOf(parts.video.videoId) + 1;
+  parts.queueToggle.classList.toggle("queued", position > 0);
+  const label = position > 0 ? `Remove from queue (number ${position})` : "Add to queue";
+  setAttr(parts.queueToggle, "title", label);
+  setAttr(parts.queueToggle, "aria-label", label);
+  setText(parts.queuePosition, position > 0 ? String(position) : "");
 }
 
 init();
