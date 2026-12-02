@@ -36,7 +36,7 @@ function describeFeedFailure({ kind, httpStatus, error }) {
 function summarizeFailures(failures) {
   const counts = new Map();
   for (const failure of failures) {
-    const phrase = failure.kind === "network" ? "no answer" : describeFeedFailure(failure);
+    const phrase = failure.notAsked ? "not asked" : failure.kind === "network" ? "no answer" : describeFeedFailure(failure);
     counts.set(phrase, (counts.get(phrase) || 0) + 1);
   }
   return [...counts.entries()]
@@ -67,6 +67,15 @@ function formatLoadReport(report) {
     `${LOG_PREFIX}   ${failures.length} failed to update: ${summarizeFailures(failures)}`,
   ];
 
+  // The Load gave up on YouTube rather than on each Channel in turn (see
+  // NO_ANSWER_STREAK_TO_STOP in background.js).
+  if (report.stoppedAfterNoAnswer > 0) {
+    lines.push(
+      `${LOG_PREFIX}   Stopped asking after ${report.stoppedAfterNoAnswer} channels in a row got no answer:` +
+        ` ${report.notAskedCount} not asked this Load, and no retry`
+    );
+  }
+
   // A channel with no long-form feed costs two requests every time, so the
   // burst YouTube sees is bigger than the channel count. Worth stating plainly
   // when a Load has gone badly, because it is the size of that burst that
@@ -96,7 +105,7 @@ function formatLoadReport(report) {
   // Why the rest were left alone. Both reasons are ordinary, and saying which
   // one applies is the difference between "YouTube is glitching" and "this
   // browser is offline".
-  const notTried = failures.filter((f) => !f.recovered && !f.retryable);
+  const notTried = failures.filter((f) => !f.recovered && !f.retryable && !f.notAsked);
   if (notTried.length > 0) {
     const stopgaps = notTried.filter((f) => f.servedStopgap).length;
     const noAnswer = notTried.length - stopgaps;
@@ -119,12 +128,17 @@ function formatLoadReport(report) {
  * One Channel's failure: who, which feed, what happened, how long it took, and
  * what became of it, which is one of: recovered on retry, served a one-off list,
  * failed again on the retry, never retried because the budget ran out, or not
- * retried at all. The count of lines that are not "recovered on retry" is
- * exactly the number the Feed page's banner shows.
+ * retried at all. A Channel the Load never asked, because it had stopped for
+ * want of answers, gets a line of its own. The count of lines that are not
+ * "recovered on retry" is exactly the number the Feed page's banner shows.
  * @param {ChannelFailure} failure
  * @returns {string}
  */
 function formatFailureLine(failure) {
+  const fallback = failure.hadLastGood ? ", kept its last good list" : ", no cached videos to fall back on";
+  if (failure.notAsked) {
+    return `${failure.name} (${failure.channelId}) — not asked, YouTube had stopped answering${fallback}`;
+  }
   const outcome = failure.recovered
     ? "recovered on retry"
     : failure.servedStopgap
@@ -137,7 +151,7 @@ function formatFailureLine(failure) {
   return (
     `${failure.name} (${failure.channelId}) — ${failure.feed} feed,` +
     ` ${describeFeedFailure(failure)} after ${formatSeconds(failure.ms)} — ${outcome}` +
-    (failure.hadLastGood ? ", kept its last good list" : ", no cached videos to fall back on")
+    fallback
   );
 }
 

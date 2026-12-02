@@ -57,7 +57,9 @@
  * @typedef {Object} LoadReport
  * @property {string} categoryLabel
  * @property {number} channelCount every Channel of the Category
- * @property {number} fetchedCount those a Load actually fetched (the rest were cache-fresh)
+ * @property {number} fetchedCount those a Load actually asked YouTube about (the rest were cache-fresh, or not asked)
+ * @property {number} notAskedCount those left unasked because the Load had stopped for want of answers
+ * @property {number} stoppedAfterNoAnswer how many Channels in a row had no answer when the Load stopped asking, 0 if it never did
  * @property {number} concurrency
  * @property {number} elapsedMs
  * @property {number} requestCount feed requests made, which exceeds fetchedCount
@@ -75,7 +77,8 @@
  * @property {string} name
  * @property {"network"|"http"|"parse"} kind
  * @property {number|undefined} httpStatus set when kind is "http"
- * @property {"long-form"|"plain"} feed which feed the reported failure came from
+ * @property {"long-form"|"plain"|undefined} feed which feed the reported failure came from; none for a Channel not asked
+ * @property {boolean} [notAsked] the Load stopped asking before it reached this Channel
  * @property {string} error
  * @property {boolean} retryable
  * @property {boolean} hadLastGood there were cached videos to keep showing

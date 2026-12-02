@@ -235,28 +235,44 @@ function feedError(message, kind, status) {
 // resolved. The timer is instead kept alive (via the returned clearTimer)
 // until the caller has finished reading the body, so a stalled body read
 // gets aborted too, not just a stalled header read.
-async function fetchWithTimeout(url, options, timeoutMs) {
+//
+// `stopSignal` lets a Load that has concluded YouTube is not answering call off
+// the requests it still has waiting, instead of sitting out their timeouts too.
+async function fetchWithTimeout(url, options, timeoutMs, stopSignal) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const stop = () => controller.abort();
+  stopSignal?.addEventListener("abort", stop);
+  if (stopSignal?.aborted) stop();
+  const release = () => {
+    clearTimeout(timeoutId);
+    stopSignal?.removeEventListener("abort", stop);
+  };
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
-    return { response, clearTimer: () => clearTimeout(timeoutId) };
+    return { response, clearTimer: release };
   } catch (e) {
-    clearTimeout(timeoutId);
-    if (e.name === "AbortError") {
-      throw feedError("Feed request timed out", "network");
-    }
+    release();
+    if (e.name === "AbortError") throw abortedError(stopSignal);
     e.kind = "network";
     throw e;
   }
 }
 
-async function fetchFeed(url) {
+const STOPPED_WAITING_MESSAGE = "Not waited for: YouTube had stopped answering";
+
+// An abort is either this request's own timeout or the Load calling it off.
+function abortedError(stopSignal) {
+  return feedError(stopSignal?.aborted ? STOPPED_WAITING_MESSAGE : "Feed request timed out", "network");
+}
+
+async function fetchFeed(url, stopSignal) {
   const { response, clearTimer } = await fetchWithTimeout(
     url,
     // no-store: our own cache decides freshness; the browser's HTTP cache would answer for up to 15 minutes.
     { credentials: "omit", cache: "no-store" },
-    FEED_FETCH_TIMEOUT_MS
+    FEED_FETCH_TIMEOUT_MS,
+    stopSignal
   );
   try {
     if (!response.ok) {
@@ -269,9 +285,7 @@ async function fetchFeed(url) {
       throw feedError(e.message, "parse");
     }
   } catch (e) {
-    if (e.name === "AbortError") {
-      throw feedError("Feed request timed out", "network");
-    }
+    if (e.name === "AbortError") throw abortedError(stopSignal);
     if (!e.kind) e.kind = "network";
     throw e;
   } finally {
@@ -319,9 +333,9 @@ function failedResult(err, feed, alsoFailed) {
  * @param {string} channelId
  * @returns {Promise<object>}
  */
-async function fetchPlainOnly(channelId) {
+async function fetchPlainOnly(channelId, stopSignal) {
   try {
-    const videos = await fetchFeed(plainChannelFeedUrl(channelId));
+    const videos = await fetchFeed(plainChannelFeedUrl(channelId), stopSignal);
     return { status: "ok", videos, source: "plain", requests: 1, checkedLongForm: false };
   } catch (plainError) {
     return { ...failedResult(plainError, "plain"), requests: 1, checkedLongForm: false };
@@ -342,19 +356,21 @@ async function fetchPlainOnly(channelId) {
  * `preferPlain` skips straight to the plain feed for a channel the caller knows is served
  * from it; every result says in `checkedLongForm` whether the long-form feed was actually
  * asked, so the caller can decide when to look again.
+ * Aborting `stopSignal` calls off whatever request is still waiting; it fails as
+ * a "network" failure, like the timeout it cut short.
  * @param {string} channelId
- * @param {{hasLastGood?: boolean, preferPlain?: boolean}} [options]
+ * @param {{hasLastGood?: boolean, preferPlain?: boolean, stopSignal?: AbortSignal}} [options]
  * @returns {Promise<
  *   {status: "ok", videos: Video[], source: "long-form"|"plain", requests: number} |
  *   {status: "stopgap", videos: Video[], error: string, kind: string, httpStatus: number|undefined, feed: "long-form", requests: number} |
  *   {status: "failed", error: string, retryable: boolean, kind: string, httpStatus: number|undefined, feed: "long-form"|"plain", requests: number}>}
  */
-async function fetchChannelVideos(channelId, { hasLastGood = false, preferPlain = false } = {}) {
-  if (preferPlain) return fetchPlainOnly(channelId);
+async function fetchChannelVideos(channelId, { hasLastGood = false, preferPlain = false, stopSignal } = {}) {
+  if (preferPlain) return fetchPlainOnly(channelId, stopSignal);
 
   let longFormError = null;
   try {
-    const videos = await fetchFeed(longFormFeedUrl(channelId));
+    const videos = await fetchFeed(longFormFeedUrl(channelId), stopSignal);
     if (videos.length > 0) return { status: "ok", videos, source: "long-form", requests: 1, checkedLongForm: true };
   } catch (e) {
     longFormError = e;
@@ -369,7 +385,7 @@ async function fetchChannelVideos(channelId, { hasLastGood = false, preferPlain 
   }
 
   try {
-    const videos = await fetchFeed(plainChannelFeedUrl(channelId));
+    const videos = await fetchFeed(plainChannelFeedUrl(channelId), stopSignal);
     return noLongForm
       ? { status: "ok", videos, source: "plain", requests: 2, checkedLongForm: true }
       : {

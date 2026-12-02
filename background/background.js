@@ -140,6 +140,21 @@ const FEED_RETRY_BUDGET_MS = 40000;
 const LONG_FORM_RECHECK_MS = 24 * 60 * 60 * 1000;
 const PLAIN_RUNS_BEFORE_PINNING = 2;
 
+// When YouTube does not answer at all, each Channel waits out the 15 s feed
+// timeout, a few at a time, so a big Category used to take minutes to report
+// an outage it was sure of after the first round. A Load therefore stops asking
+// once this many Channels in a row got no answer while YouTube answered nothing
+// else either — not a feed, an error status or an error page for any other
+// Channel during their whole wait. A Channel that times out while others are
+// being answered is a slow Channel, not an outage, and does not count. The
+// Channels a stopped Load has not reached keep their last good lists and are
+// counted as failed, exactly as if they had timed out themselves. Six is one
+// round at the default concurrency, so an outage now costs one timeout instead
+// of one per round. The price is that a Load that starts during a passing blip
+// skips the rest of that Load — which Refresh repairs — rather than waiting
+// minutes to find out.
+const NO_ANSWER_STREAK_TO_STOP = 6;
+
 // Which channels were reached is recorded on the channels themselves, so there
 // is nothing to report back: a channel the budget skipped simply never gets its
 // `triedAgain` flag set.
@@ -209,6 +224,9 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
   let requestCount = 0;
   let servedFromPlain = 0;
   let skippedLongForm = 0;
+  // Aborted when the Load stops asking (NO_ANSWER_STREAK_TO_STOP): calls off
+  // the requests still waiting for an answer.
+  const stopAsking = new AbortController();
 
   const toFetch = [];
   for (const channel of channels) {
@@ -257,6 +275,7 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
     const result = await Rss.fetchChannelVideos(channel.channelId, {
       hasLastGood: hadLastGood,
       preferPlain,
+      stopSignal: stopAsking.signal,
     });
     const ms = Date.now() - clockStart;
     requestCount += result.requests || 1;
@@ -318,15 +337,64 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
   };
 
   let retried = 0;
+  // Channels in a row that got no answer at all (see NO_ANSWER_STREAK_TO_STOP),
+  // and the Channels left unasked once the Load stopped because of it.
+  let noAnswerStreak = 0;
+  let lastAnswerAt = 0;
+  let stoppedAfter = 0;
+  const notAsked = [];
   if (toFetch.length > 0) {
     const toRetry = [];
     await runWithConcurrency(toFetch, settings.fetchConcurrency, async (channel) => {
       // Abandoned mid-flight (port disconnected) — don't start fetches for
       // channels this run hasn't reached yet.
       if (disconnected) return;
+      if (stoppedAfter > 0) {
+        notAsked.push(channel);
+        return;
+      }
+      const askedAt = Date.now();
       const result = await fetchChannel(channel);
       if (result.status === "failed" && result.retryable) toRetry.push(channel);
+      if (result.status !== "failed" || result.kind !== "network") {
+        noAnswerStreak = 0;
+        lastAnswerAt = Date.now();
+      } else if (lastAnswerAt < askedAt) {
+        noAnswerStreak++;
+      }
+      if (stoppedAfter === 0 && noAnswerStreak >= NO_ANSWER_STREAK_TO_STOP) {
+        stoppedAfter = noAnswerStreak;
+        console.warn(
+          `${Diagnostics.LOG_PREFIX} ${noAnswerStreak} channels in a row got no answer from YouTube —` +
+            " not asking the rest of this Load"
+        );
+        // The other lanes already started their next request before this one
+        // finished the streak; without this, the Load would wait out their
+        // timeouts as well, doubling what an outage costs.
+        stopAsking.abort();
+      }
     });
+    // Each one counts as failed, as a timeout of its own would have, and is
+    // reported once, in the Load report, rather than one warning apiece.
+    for (const channel of notAsked) {
+      const hadLastGood = Boolean(cache[channel.channelId]);
+      errors[channel.channelId] = "Not asked: YouTube had stopped answering";
+      failures.set(channel.channelId, {
+        channelId: channel.channelId,
+        name: channel.name,
+        kind: "network",
+        httpStatus: undefined,
+        feed: undefined,
+        error: "not asked",
+        retryable: false,
+        servedStopgap: false,
+        notAsked: true,
+        hadLastGood,
+        ms: 0,
+        recovered: false,
+        triedAgain: false,
+      });
+    }
 
     // Every channel has now been asked once, which is as much as the page needs
     // before it is usable. The retry pass can take most of a minute on a large
@@ -344,8 +412,12 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
       if (failure) failure.triedAgain = true;
       return result;
     };
-    await retryFailedChannels(toRetry, retryOne, () => disconnected);
-    retried = toRetry.length;
+    // After a Load stopped for want of answers, a retry would only wait out more
+    // timeouts in the background.
+    if (stoppedAfter === 0) {
+      await retryFailedChannels(toRetry, retryOne, () => disconnected);
+      retried = toRetry.length;
+    }
   }
 
   const finalVideos = mergeAndSort(videosByChannel, channels, settings.videosPerCategoryLimit, watched);
@@ -353,7 +425,9 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
   const diagnostics = {
     categoryLabel: categoryLabel(config, categoryId),
     channelCount: channels.length,
-    fetchedCount: toFetch.length,
+    fetchedCount: toFetch.length - notAsked.length,
+    notAskedCount: notAsked.length,
+    stoppedAfterNoAnswer: stoppedAfter,
     concurrency: settings.fetchConcurrency,
     elapsedMs: Date.now() - loadStart,
     requestCount,
