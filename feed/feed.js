@@ -439,7 +439,14 @@ function createVideoCard(video) {
   thumbWrap.className = "video-thumb-wrap";
   const thumb = document.createElement("img");
   thumb.alt = "";
-  thumb.loading = "lazy";
+  // Every image on the page is fetched up front, not when scrolled near: a
+  // category is a page of recent videos people scroll through, and lazy
+  // loading left thumbnails blank on a fast scroll. Up to 1.2.2 this happened
+  // by accident (`src` was set before `loading="lazy"`, which then did
+  // nothing); 1.2.3's card code made the lazy loading real, and with it the
+  // blank thumbnails. "eager" is the default, written out so it stays a
+  // decision rather than an omission.
+  thumb.loading = "eager";
   thumbWrap.appendChild(thumb);
 
   const progressBar = document.createElement("div");
@@ -466,7 +473,7 @@ function createVideoCard(video) {
   const avatar = document.createElement("img");
   avatar.className = "avatar";
   avatar.alt = "";
-  avatar.loading = "lazy";
+  avatar.loading = "eager";
 
   const text = document.createElement("div");
   text.className = "video-text";
