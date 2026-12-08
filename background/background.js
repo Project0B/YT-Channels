@@ -80,7 +80,7 @@ function channelIdentifier(channel) {
   return `channel/${channel.channelId}`;
 }
 
-function mergeAndSort(videosByChannel, channels, limit, watched) {
+function mergeAndSort(videosByChannel, channels, limit, watched, durations) {
   const channelById = new Map(channels.map((c) => [c.channelId, c]));
   const merged = [];
   for (const [channelId, videos] of videosByChannel.entries()) {
@@ -94,6 +94,8 @@ function mergeAndSort(videosByChannel, channels, limit, watched) {
         channelName: channel.name,
         channelAvatarUrl: channel.avatarUrl,
         watchProgress: progressEntry ? progressEntry.progress : 0,
+        // null: it has none. undefined: YouTube has not been asked yet.
+        durationSeconds: durations[video.videoId]?.seconds,
       });
     }
   }
@@ -203,6 +205,9 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
   const settings = await Storage.getSettings();
   const cache = await Storage.getCache();
   const watched = await Storage.getWatched();
+  const durations = await Storage.getDurations();
+  // Whether it is any use for the page to wait for a new video's duration.
+  const durationsAvailable = await Storage.durationRequestAllowed();
 
   const channels = channelsForCategory(config, categoryId);
   if (channels.length === 0) {
@@ -242,12 +247,13 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
 
   const postProgress = (extra) => {
     if (disconnected) return;
-    const videos = mergeAndSort(videosByChannel, channels, settings.videosPerCategoryLimit, watched);
+    const videos = mergeAndSort(videosByChannel, channels, settings.videosPerCategoryLimit, watched, durations);
     safePost({
       type: "CATEGORY_FEED_PARTIAL",
       categoryId,
       videos,
       errors: { ...errors },
+      durationsAvailable,
       ...extra,
     });
   };
@@ -420,7 +426,7 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
     }
   }
 
-  const finalVideos = mergeAndSort(videosByChannel, channels, settings.videosPerCategoryLimit, watched);
+  const finalVideos = mergeAndSort(videosByChannel, channels, settings.videosPerCategoryLimit, watched, durations);
   /** @type {LoadReport} */
   const diagnostics = {
     categoryLabel: categoryLabel(config, categoryId),
@@ -444,8 +450,43 @@ async function handleGetCategoryFeed(categoryId, forceRefresh, port) {
     categoryId,
     videos: finalVideos,
     errors: { ...errors },
+    durationsAvailable,
     diagnostics,
   });
+}
+
+// ---------------------------------------------------------------------------
+// GET_DURATIONS: the durations the Feed page is still missing
+// ---------------------------------------------------------------------------
+
+// A video without a duration (a running live stream, a premiere that has not
+// started) gets one eventually, so it is asked about again, but not every Load.
+const NO_DURATION_RECHECK_MS = 60 * 60 * 1000;
+
+// Separate from the Load on purpose: a lookup that is slow or fails must not
+// count as a Channel that failed to update. How long new videos wait for it is
+// up to the Feed page.
+async function handleGetDurations(videoIds) {
+  const asked = videoIds.filter((id) => /^[\w-]{11}$/.test(id)).slice(0, Durations.DURATIONS_PER_REQUEST);
+  const stored = await Storage.getDurations();
+  const { showDurations } = await Storage.getSettings();
+  const durations = {};
+  const unknown = [];
+  for (const id of asked) {
+    const entry = stored[id];
+    if (entry?.seconds) durations[id] = entry.seconds;
+    else if (!entry || Date.now() - Date.parse(entry.checkedAt) >= NO_DURATION_RECHECK_MS) unknown.push(id);
+  }
+  // Turned off means YouTube is not asked either, not just that nothing shows.
+  if (unknown.length === 0 || !showDurations) return { durations };
+  try {
+    const found = await Durations.fetchDurations(unknown);
+    await Storage.saveDurations(found);
+    for (const [id, seconds] of found) if (seconds) durations[id] = seconds;
+    return { durations };
+  } catch (err) {
+    return { durations, error: err.message || String(err) };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -660,6 +701,9 @@ async function handleMessage(message) {
         .map(([channelId]) => channelId);
       return { channelIds };
     }
+
+    case "GET_DURATIONS":
+      return handleGetDurations(message.videoIds);
 
     case "TOGGLE_WATCHED":
       await Storage.setManualWatchedState(message.videoId, Boolean(message.watched));

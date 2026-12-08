@@ -9,6 +9,8 @@ const STORAGE_KEYS = {
   CACHE: "cache",
   SETTINGS: "settings",
   WATCHED: "watched",
+  DURATIONS: "durations",
+  DURATION_LOOKUPS: "durationLookups",
 };
 
 const CURRENT_SCHEMA_VERSION = 1;
@@ -29,6 +31,7 @@ const DEFAULT_SETTINGS = {
   lastViewedCategoryId: null,
   fetchConcurrency: 6,
   maxVideosPerRow: 4,
+  showDurations: true,
 };
 
 function genId(prefix) {
@@ -146,6 +149,74 @@ function retainCacheFor(channelIds) {
     if (stale.length === 0) return;
     for (const id of stale) delete cache[id];
     await setCache(cache);
+    await saveDurations(new Map());
+  });
+}
+
+// Video durations, keyed by video id. Kept apart from the cache because a
+// Channel's cache entry is replaced whole by every fetch, and a video's
+// duration only has to be looked up once.
+const enqueueDurationWrite = writeSerializer();
+
+async function getDurations() {
+  const result = await browser.storage.local.get(STORAGE_KEYS.DURATIONS);
+  return result[STORAGE_KEYS.DURATIONS] || {};
+}
+
+// Adds what a lookup found, and drops the videos no cached feed lists any more.
+function saveDurations(found) {
+  return enqueueDurationWrite(async () => {
+    const stored = await getDurations();
+    const listed = new Set(found.keys());
+    for (const entry of Object.values(await getCache())) {
+      for (const video of entry.videos) listed.add(video.videoId);
+    }
+    const durations = {};
+    for (const [videoId, entry] of Object.entries(stored)) {
+      if (listed.has(videoId)) durations[videoId] = entry;
+    }
+    const checkedAt = new Date().toISOString();
+    for (const [videoId, seconds] of found) durations[videoId] = { seconds, checkedAt };
+    await browser.storage.local.set({ [STORAGE_KEYS.DURATIONS]: durations });
+  });
+}
+
+// YouTube shows a whole connection its "unusual traffic" page when it gets too
+// many of the requests that durations come from: on 2026-12-08, well over a
+// hundred within the hour, and ordinary watch pages were then refused as well.
+// So the extension limits itself to far fewer, and stays away for a while
+// after a lookup that failed. The count is stored because the background
+// script is stopped and restarted all the time.
+const DURATION_REQUESTS_PER_HOUR = 20;
+const DURATION_PAUSE_MS = 30 * 60 * 1000;
+
+async function getDurationLookups() {
+  const result = await browser.storage.local.get(STORAGE_KEYS.DURATION_LOOKUPS);
+  const { recent = [], pausedUntil = 0 } = result[STORAGE_KEYS.DURATION_LOOKUPS] || {};
+  return { recent: recent.filter((at) => Date.now() - at < 60 * 60 * 1000), pausedUntil };
+}
+
+async function durationRequestAllowed() {
+  const { recent, pausedUntil } = await getDurationLookups();
+  return Date.now() >= pausedUntil && recent.length < DURATION_REQUESTS_PER_HOUR;
+}
+
+// Counts one request and says whether it may be made.
+function claimDurationRequest() {
+  return enqueueDurationWrite(async () => {
+    if (!(await durationRequestAllowed())) return false;
+    const { recent, pausedUntil } = await getDurationLookups();
+    recent.push(Date.now());
+    await browser.storage.local.set({ [STORAGE_KEYS.DURATION_LOOKUPS]: { recent, pausedUntil } });
+    return true;
+  });
+}
+
+function pauseDurationRequests() {
+  return enqueueDurationWrite(async () => {
+    const { recent } = await getDurationLookups();
+    const pausedUntil = Date.now() + DURATION_PAUSE_MS;
+    await browser.storage.local.set({ [STORAGE_KEYS.DURATION_LOOKUPS]: { recent, pausedUntil } });
   });
 }
 
@@ -269,6 +340,11 @@ const Storage = {
   getCacheEntry,
   setCacheEntry,
   retainCacheFor,
+  getDurations,
+  saveDurations,
+  durationRequestAllowed,
+  claimDurationRequest,
+  pauseDurationRequests,
   getSettings,
   setSettings,
   updateSettings,

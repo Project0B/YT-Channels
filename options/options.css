@@ -432,6 +432,26 @@ button.danger {
   min-width: 0;
 }
 
+/* An on/off setting: its own line under the number fields. */
+.setting-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.setting-toggle input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .saved-text {
   display: inline-flex;
   align-items: center;

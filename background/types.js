@@ -44,12 +44,20 @@
  * @property {number} videosPerCategoryLimit
  * @property {string|null} lastViewedCategoryId
  * @property {number} fetchConcurrency
+ * @property {number} maxVideosPerRow
+ * @property {boolean} showDurations - Show each video's duration, and look up the missing ones.
  *
  * @typedef {Object} WatchProgress
  * @property {number} progress - 0-1, maximum playback position reached (or 1 for a manual override).
  * @property {string} updatedAt - ISO timestamp of the last update.
  *
  * @typedef {Object.<string, WatchProgress>} WatchedMap
+ *
+ * @typedef {Object} DurationEntry
+ * @property {number|null} seconds - null when the video had none yet (a live stream, a premiere).
+ * @property {string} checkedAt - ISO time YouTube was asked.
+ *
+ * @typedef {Object.<string, DurationEntry>} DurationMap - Keyed by video id.
  */
 
 /**

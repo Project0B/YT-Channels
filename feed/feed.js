@@ -77,11 +77,11 @@ async function init() {
 //
 // storage.onChanged fires here for every write, including this page's own (the
 // last viewed tab), the cache during a Load and watch progress while a video
-// plays, so only the config and the two settings that change what the page
+// plays, so only the config and the settings that change what the page
 // shows are acted on. An import writes the config several times in a row, so a
 // burst of writes is handled once, after it settles.
 const MANAGE_CHANGE_SETTLE_MS = 250;
-const SETTINGS_SHOWN = ["maxVideosPerRow", "videosPerCategoryLimit"];
+const SETTINGS_SHOWN = ["maxVideosPerRow", "videosPerCategoryLimit", "showDurations"];
 let manageChangeTimer = null;
 
 function followManageChanges() {
@@ -109,6 +109,9 @@ async function applyManageChanges() {
   state.config = config;
   state.settings = settings;
   document.documentElement.style.setProperty("--max-columns", settings.maxVideosPerRow);
+  renderDurations();
+  showVideos(latestVideos); // turning durations off ends any waiting for them
+  lookUpDurations();
 
   const tabs = buildTabs();
   if (!tabs.some((t) => t.id === state.activeCategoryId)) {
@@ -208,6 +211,7 @@ function loadCategory(categoryId, forceRefresh, { keepCards = false } = {}) {
   bannerDismissed = false;
   hideBanner();
   marksThisLoad.clear();
+  resetDurationsForLoad();
   const channelCount = channelsForCategoryClient(categoryId).length;
 
   if (channelCount === 0) {
@@ -244,9 +248,11 @@ function requestCategoryFeed(categoryId, forceRefresh) {
   activePort = requestPort;
   let settled = false;
   let firstPassDone = false;
+  let firstMessage = true;
 
   requestPort.onMessage.addListener((msg) => {
     if (!msg || msg.categoryId !== state.activeCategoryId) return;
+    durationsAvailable = Boolean(msg.durationsAvailable);
 
     if (msg.type === "CATEGORY_FEED_PARTIAL") {
       if (msg.firstPassDone) {
@@ -260,8 +266,14 @@ function requestCategoryFeed(categoryId, forceRefresh) {
       }
       // Once the page is showing results, each recovered channel updates the
       // banner too, so the failure count falls as the retry pass works.
-      if (firstPassDone) finalizeCategory(msg, { logReport: false });
-      else if (msg.videos.length > 0) renderVideoGrid(msg.videos);
+      if (firstPassDone) finalizeCategory(msg, { logReport: false, lookUpNow: Boolean(msg.firstPassDone) });
+      else if (msg.videos.length > 0) {
+        showVideos(msg.videos);
+        // The first message is the saved list, complete as it is: any durations
+        // it lacks (saved before there were any) are worth asking for at once.
+        if (firstMessage) lookUpDurations({ onlyHeldBack: true });
+      }
+      firstMessage = false;
     } else if (msg.type === "CATEGORY_FEED_DONE") {
       settled = true;
       setRefreshSpinning(false);
@@ -288,7 +300,7 @@ function requestCategoryFeed(categoryId, forceRefresh) {
   requestPort.postMessage({ type: "GET_CATEGORY_FEED", categoryId, forceRefresh });
 }
 
-function finalizeCategory(msg, { logReport = true } = {}) {
+function finalizeCategory(msg, { logReport = true, lookUpNow = true } = {}) {
   const channelCount = channelsForCategoryClient(msg.categoryId).length;
   const errorCount = Object.keys(msg.errors || {}).length;
 
@@ -320,7 +332,8 @@ function finalizeCategory(msg, { logReport = true } = {}) {
   }
 
   clearEmptyState();
-  renderVideoGrid(msg.videos);
+  showVideos(msg.videos);
+  if (lookUpNow) lookUpDurations();
 
   const bannerParts = [];
   if (errorCount > 0) {
@@ -346,6 +359,7 @@ function finalizeCategory(msg, { logReport = true } = {}) {
 // ---------------------------------------------------------------------------
 
 function clearGrid() {
+  latestVideos = []; // including any held back for their duration
   $("video-grid").replaceChildren();
 }
 
@@ -528,6 +542,10 @@ function createVideoCard(video) {
   progressBar.className = "watch-progress-bar";
   thumbWrap.appendChild(progressBar);
 
+  const duration = document.createElement("span");
+  duration.className = "video-duration";
+  thumbWrap.appendChild(duration);
+
   // Manual override, not the primary source of truth: "I watched this
   // elsewhere" (marks fully done) / "reset this" (clears tracked
   // progress) — actual progress otherwise comes from real playback.
@@ -577,6 +595,7 @@ function createVideoCard(video) {
     link,
     thumb,
     progressBar,
+    duration,
     watchedToggle,
     queueToggle,
     queuePosition,
@@ -606,14 +625,173 @@ function updateVideoCard(card, incoming) {
   setAttr(parts.watchedToggle, "aria-label", toggleLabel);
 
   setAttr(parts.link, "title", video.title);
-  setAttr(parts.link, "aria-label", `Open ${video.title}`);
   // Compared before writing: assigning an image its own address again can
   // make the browser fetch and repaint it.
   setAttr(parts.thumb, "src", video.thumbnailUrl);
   setAttr(parts.avatar, "src", video.channelAvatarUrl || "");
   setText(parts.title, video.title);
   setText(parts.channelLine, `${video.channelName} · ${relativeTime(video.publishedAt)}`);
+  renderDuration(parts);
   renderQueueToggle(parts);
+}
+
+// ---------------------------------------------------------------------------
+// Durations
+// ---------------------------------------------------------------------------
+
+// YouTube's feeds do not say how long a video is, so a new video arrives
+// without a duration, and the page asks for the missing ones. A duration that
+// popped up on a card already being looked at was distracting, so a new video
+// is held back until its duration is known and the two appear together. A
+// lookup takes about a second (measured 2026-12-08), and each video needs one
+// only once. Cards already on screen are never taken away again.
+const DURATIONS_PER_LOOKUP = 50; // what one request to YouTube can answer
+// The longest videos are held back, however slow the lookup or the Load is.
+const HOLD_LIMIT_MS = 5000;
+// One lookup when every Channel has answered is enough for most Loads. A Load
+// still running this long after it began holding videos back gets one on the
+// way, and each further one waits twice as long as the last: YouTube blocks a
+// connection that asks too often (Storage.claimDurationRequest).
+const FIRST_LOOKUP_DELAY_MS = 2000;
+
+// The open category's videos as last sent, including those held back.
+let latestVideos = [];
+// Seconds, or null for a video that has none. Kept here as well as on the
+// videos: every update of a Load carries the durations stored when it began,
+// so one found since would vanish again.
+const durationsKnown = new Map();
+// Each video is asked about at most once per Load, and a failed lookup ends
+// them for that Load.
+const durationsAsked = new Set();
+let durationLookupFailed = false;
+// False while the background is not asking YouTube (its hourly limit, or the
+// pause after a failure): waiting would be for nothing.
+let durationsAvailable = false;
+// Videos no longer held back this Load, with or without a duration.
+const videosReleased = new Set();
+let holdTimer = null;
+let lookupTimer = null;
+let lookupDelay = FIRST_LOOKUP_DELAY_MS;
+let durationLookups = Promise.resolve(); // one at a time
+
+function resetDurationsForLoad() {
+  latestVideos = [];
+  durationsAsked.clear();
+  durationLookupFailed = false;
+  durationsAvailable = false;
+  videosReleased.clear();
+  stopHoldTimer();
+  clearTimeout(lookupTimer);
+  lookupTimer = null;
+  lookupDelay = FIRST_LOOKUP_DELAY_MS;
+}
+
+function stopHoldTimer() {
+  clearTimeout(holdTimer);
+  holdTimer = null;
+}
+
+function waitsForDuration({ videoId }) {
+  return (
+    state.settings.showDurations &&
+    durationsAvailable &&
+    !durationLookupFailed &&
+    !durationsKnown.has(videoId) &&
+    !videosReleased.has(videoId)
+  );
+}
+
+// Shows the videos that are ready, and sees to it that the others will be.
+function showVideos(videos) {
+  latestVideos = videos;
+  for (const { videoId, durationSeconds } of videos) {
+    if (durationSeconds) durationsKnown.set(videoId, durationSeconds);
+    else if (durationSeconds === null && !durationsKnown.has(videoId)) durationsKnown.set(videoId, null);
+  }
+  const onScreen = new Set(shownCardParts().map((parts) => parts.video.videoId));
+  const ready = videos.filter((video) => onScreen.has(video.videoId) || !waitsForDuration(video));
+  // With nothing ready, the loading placeholders stay.
+  if (ready.length > 0) renderVideoGrid(ready);
+  if (ready.length === videos.length) {
+    stopHoldTimer();
+    return;
+  }
+  holdTimer ??= setTimeout(() => {
+    for (const video of latestVideos) videosReleased.add(video.videoId);
+    showVideos(latestVideos);
+  }, HOLD_LIMIT_MS);
+  if (!lookupTimer) {
+    lookupTimer = setTimeout(() => {
+      lookupTimer = null;
+      lookUpDurations({ onlyHeldBack: true });
+    }, lookupDelay);
+    lookupDelay *= 2;
+  }
+}
+
+function formatDuration(totalSeconds) {
+  const two = (n) => String(n).padStart(2, "0");
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor(totalSeconds / 60) % 60;
+  const seconds = two(totalSeconds % 60);
+  return hours > 0 ? `${hours}:${two(minutes)}:${seconds}` : `${minutes}:${seconds}`;
+}
+
+function shownCardParts() {
+  return [...$("video-grid").children].map((card) => cardParts.get(card)).filter(Boolean);
+}
+
+function renderDuration(parts) {
+  const known = state.settings.showDurations && durationsKnown.get(parts.video.videoId);
+  const text = known ? formatDuration(known) : "";
+  if (parts.duration.textContent !== text) {
+    // One that still comes late (the videos stopped waiting, or the setting was
+    // just turned on) fades in. A card being built gets its duration at once.
+    parts.duration.classList.toggle("late", parts.duration.isConnected);
+    parts.duration.textContent = text;
+  }
+  // The label replaces the card's own text for a screen reader.
+  setAttr(parts.link, "aria-label", `Open ${parts.video.title}${text && ` (${text})`}`);
+}
+
+function renderDurations() {
+  shownCardParts().forEach(renderDuration);
+}
+
+// Asks about every video of the open category that has no duration yet, or,
+// for `onlyHeldBack`, makes one request for the videos being held back.
+function lookUpDurations({ onlyHeldBack = false } = {}) {
+  durationLookups = durationLookups.then(() => runDurationLookups(onlyHeldBack));
+}
+
+async function runDurationLookups(onlyHeldBack) {
+  try {
+    do {
+      if (!state.settings.showDurations || durationLookupFailed) return;
+      const videoIds = latestVideos
+        .filter((video) => !onlyHeldBack || waitsForDuration(video))
+        .map((video) => video.videoId)
+        .filter((id) => !durationsKnown.get(id) && !durationsAsked.has(id))
+        .slice(0, DURATIONS_PER_LOOKUP);
+      if (videoIds.length === 0) return;
+      for (const id of videoIds) durationsAsked.add(id);
+      const { durations, error } = await send("GET_DURATIONS", { videoIds });
+      for (const [id, seconds] of Object.entries(durations)) durationsKnown.set(id, seconds);
+      if (error) throw new Error(error);
+      for (const id of videoIds) videosReleased.add(id);
+      // Videos that arrived during this lookup get the full time for theirs.
+      stopHoldTimer();
+      renderDurations();
+      showVideos(latestVideos);
+    } while (!onlyHeldBack);
+  } catch (e) {
+    // The videos themselves are fine, so this is a line in the console and not
+    // a banner. The next Load asks again.
+    durationLookupFailed = true;
+    console.warn(`${Diagnostics.LOG_PREFIX} Couldn't look up video durations: ${e.message}`);
+    renderDurations();
+    showVideos(latestVideos);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -698,10 +876,7 @@ function renderQueue() {
   setAttr($("play-queue"), "title", label);
   setAttr($("play-queue"), "aria-label", label);
   setText($("queue-count"), queue.length > 99 ? "99+" : String(queue.length));
-  for (const card of $("video-grid").children) {
-    const parts = cardParts.get(card);
-    if (parts) renderQueueToggle(parts);
-  }
+  shownCardParts().forEach(renderQueueToggle);
 }
 
 function renderQueueToggle(parts) {

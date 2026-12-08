@@ -613,6 +613,7 @@ function renderSettings() {
   $("setting-videos-limit").value = state.settings.videosPerCategoryLimit;
   $("setting-concurrency").value = state.settings.fetchConcurrency;
   $("setting-max-columns").value = state.settings.maxVideosPerRow;
+  $("setting-show-durations").checked = state.settings.showDurations;
 }
 
 function wireSettingsForm() {
@@ -622,6 +623,7 @@ function wireSettingsForm() {
       videosPerCategoryLimit: clampNumber($("setting-videos-limit").value, 1, 500, 60),
       fetchConcurrency: clampNumber($("setting-concurrency").value, 1, 20, 6),
       maxVideosPerRow: clampNumber($("setting-max-columns").value, 2, 8, 4),
+      showDurations: $("setting-show-durations").checked,
     };
     const result = await send("UPDATE_SETTINGS", { partial });
     state.settings = result.settings;

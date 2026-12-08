@@ -17,6 +17,7 @@
       "common/diagnostics.js",
       "background/storage.js",
       "background/rss.js",
+      "background/durations.js",
       "background/resolve.js",
       "background/background.js"
     ]

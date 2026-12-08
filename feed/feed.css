@@ -412,6 +412,38 @@ body.queue-open .content-area {
   border-radius: 0 2px 2px 0;
 }
 
+/* The duration, where YouTube puts it. On a photo in either theme, so its
+   colours are fixed. */
+.video-duration {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.8);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.video-duration:empty {
+  display: none;
+}
+.video-duration.late {
+  animation: duration-in 0.3s ease-out;
+}
+@keyframes duration-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .video-duration.late {
+    animation: none;
+  }
+}
+
 .video-meta {
   display: flex;
   gap: 8px;
