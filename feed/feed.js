@@ -536,6 +536,13 @@ function createVideoCard(video) {
   // blank thumbnails. "eager" is the default, written out so it stays a
   // decision rather than an omission.
   thumb.loading = "eager";
+  // Lets the page read the thumbnail's pixels, for the hover box's colour.
+  // YouTube's image servers allow that for everyone; should one ever not, the
+  // thumbnail is loaded again the plain way and the box stays grey.
+  thumb.crossOrigin = "anonymous";
+  thumb.addEventListener("error", () => {
+    thumb.crossOrigin = null; // the change itself makes the browser load it again
+  });
   thumbWrap.appendChild(thumb);
 
   const progressBar = document.createElement("div");
@@ -590,6 +597,8 @@ function createVideoCard(video) {
   meta.append(avatar, text);
   link.append(thumbWrap, meta);
   card.append(link, watchedToggle, queueToggle);
+  card.addEventListener("pointerenter", () => colorHoverBox(card));
+  card.addEventListener("focusin", () => colorHoverBox(card));
 
   cardParts.set(card, {
     link,
@@ -606,6 +615,26 @@ function createVideoCard(video) {
   });
   updateVideoCard(card, video);
   return card;
+}
+
+// Gives the card's hover box its thumbnail's colour. Done when the card is
+// first hovered or focused, not for every card up front: it takes a moment,
+// and most cards are never pointed at.
+function colorHoverBox(card) {
+  const { thumb } = cardParts.get(card);
+  if (card.dataset.boxColorOf === thumb.src) return;
+  if (!thumb.complete) {
+    thumb.addEventListener("load", () => colorHoverBox(card), { once: true });
+    return;
+  }
+  card.dataset.boxColorOf = thumb.src;
+  try {
+    const { hue, saturation } = readThumbnailColor(thumb);
+    card.style.setProperty("--box-hue", hue);
+    card.style.setProperty("--box-saturation", saturation);
+  } catch (e) {
+    // No thumbnail, or its pixels can't be read: the box stays grey.
+  }
 }
 
 function updateVideoCard(card, incoming) {

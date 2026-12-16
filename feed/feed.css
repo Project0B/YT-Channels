@@ -15,6 +15,9 @@
   --warn-border: #f2d675;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   --progress-bar: #f03;
+  --box-vividness: 1.6%;
+  --box-lightness: 92%;
+  --box-text-lightness: 23%;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -34,6 +37,9 @@
     --warn-text: #f2d675;
     --warn-border: #5c4a00;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --box-vividness: 1%;
+    --box-lightness: 14%;
+    --box-text-lightness: 77%;
   }
 }
 
@@ -302,9 +308,12 @@ body.queue-open .content-area {
      whole grid past the viewport, causing page-level horizontal scroll.
      min-width: 0 lets the card actually shrink to its column share. */
   min-width: 0;
+  /* Keeps the hover box behind this card but in front of the page. */
+  isolation: isolate;
 }
 
 .video-card-link {
+  position: relative;
   display: flex;
   flex-direction: column;
   cursor: pointer;
@@ -314,9 +323,46 @@ body.queue-open .content-area {
   color: inherit;
 }
 
+/* Hover box: opens from behind the card in the thumbnail's own colour, as on
+   YouTube. feed.js sets the hue and saturation (grey until then); lightness
+   and vividness belong to the theme, and are YouTube's own in the dark one.
+   The text's contrast stays above 4.5 in every hue. The
+   box is part of the link, which is only as tall as its text, where the card
+   is as tall as its row. It takes no clicks and no hover of its own. */
+.video-card-link::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: 12px;
+  background: hsl(var(--box-hue, 0) calc(var(--box-saturation, 0) * var(--box-vividness)) var(--box-lightness));
+  opacity: 0;
+  pointer-events: none;
+  transition: inset 0.2s ease-out, border-radius 0.2s ease-out, opacity 0.2s ease-out;
+}
+.video-card:hover .video-card-link::before,
+.video-card:has(:focus-visible) .video-card-link::before {
+  inset: -10px;
+  border-radius: 18px;
+  opacity: 1;
+}
+.video-card:hover .video-channel,
+.video-card:has(:focus-visible) .video-channel {
+  color: hsl(var(--box-hue, 0) calc(var(--box-saturation, 0) * 1.85%) var(--box-text-lightness));
+}
+@media (prefers-reduced-motion: reduce) {
+  .video-card-link::before,
+  .video-channel {
+    transition: none;
+  }
+}
+
+/* The focus ring goes around the hover box, which opens on focus too. */
 .video-card-link:focus-visible {
+  outline: none;
+}
+.video-card-link:focus-visible::before {
   outline: 2px solid var(--accent);
-  outline-offset: 3px;
 }
 
 /* The card's two buttons sit stacked in the thumbnail's top-right corner, as
@@ -477,6 +523,7 @@ body.queue-open .content-area {
 .video-channel {
   font-size: 12px;
   color: var(--text-secondary);
+  transition: color 0.2s ease-out;
   margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
