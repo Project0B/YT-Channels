@@ -20,7 +20,7 @@ Removing a channel deletes its saved videos. Old watch-progress entries are tidi
 
 The extension contacts only:
 
-- **youtube.com and youtu.be**, to read YouTube's public upload feeds for the category you open, to look up the durations of the videos shown (unless you turn durations off in Settings), to look up a channel from a link you paste or import, and — through a small script that runs on youtube.com pages — to read which video is playing and how far along it is, so that watch progress can be saved on your device;
+- **youtube.com and youtu.be**, to read YouTube's public upload feeds for the category you open, to look up the durations of the videos shown (unless you turn durations off in Settings), to look up a channel from a link you paste or import, or from a starter pack you add, and — through a small script that runs on youtube.com pages — to read which video is playing and how far along it is, so that watch progress can be saved on your device;
 - **YouTube's image servers**, to show video thumbnails and channel pictures.
 
 These requests reach YouTube as any visit to its site would, and YouTube's own privacy policy applies to them. No other server is contacted, and the extension downloads and runs no remote code.

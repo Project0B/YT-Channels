@@ -9,6 +9,7 @@ YouTube subscriptions give you one giant undifferentiated feed, and playlists do
 ## Features
 
 - Organize channels into as many categories as you want; a channel can belong to more than one.
+- New to it? Start from twelve ready-made starter packs of well-known channels (Science, Programming, Cooking and more). The Manage page offers them while you have no channels, and a link under Categories brings them back later.
 - One click opens (or refocuses) a single feed tab with category tabs across the top and a responsive video grid below.
 - Shorts are excluded automatically — you only see regular uploads, and a failed update never brings Shorts back or replaces your last good list.
 - Feeds are fetched only for the category you actually open, not all your channels at once, and are cached locally so switching back is instant.
