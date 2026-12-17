@@ -58,6 +58,9 @@ async function init() {
   renderChannels();
   renderSettings();
   wireStaticHandlers();
+  wireStarterPacks();
+  // A library with no channels yet: show what the packs are, once per visit.
+  if (state.config.channels.length === 0) openStarterPacks();
 }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +68,7 @@ async function init() {
 // ---------------------------------------------------------------------------
 
 function renderCategories() {
+  renderStarterPacks();
   const list = $("category-list");
   list.replaceChildren();
   const sorted = [...state.config.categories].sort((a, b) => a.order - b.order);
@@ -642,6 +646,79 @@ function clampNumber(value, min, max, fallback) {
   const n = Number(value);
   if (Number.isNaN(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+// ---------------------------------------------------------------------------
+// Starter packs (starter-packs.js): ready-made Categories, added through the
+// same preview as a shared Category file, so nothing new is saved unseen and
+// a name that already exists gets the usual merge-or-new choice.
+// ---------------------------------------------------------------------------
+
+function openStarterPacks() {
+  renderStarterPacks();
+  showModal($("starter-packs-dialog"));
+}
+
+function wireStarterPacks() {
+  const modal = $("starter-packs-dialog");
+  const close = () => {
+    if (!modal.classList.contains("hidden")) hideModal(modal);
+  };
+  $("open-starter-packs").addEventListener("click", openStarterPacks);
+  $("starter-packs-close").addEventListener("click", close);
+  // Escape and a click on the dimmed backdrop close it, but only while no
+  // pack's preview is open on top of it.
+  const onTop = () => [...document.querySelectorAll(".modal:not(.hidden)")].pop() === modal;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && onTop()) close();
+  });
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) close();
+  });
+}
+
+function renderStarterPacks() {
+  const list = $("starter-pack-list");
+  if (!list || typeof STARTER_PACKS === "undefined") return;
+  const have = new Set(state.config.categories.map((c) => c.name.toLowerCase()));
+  list.replaceChildren(
+    ...STARTER_PACKS.map((pack) => {
+      const li = document.createElement("li");
+      li.className = "starter-pack";
+      const name = document.createElement("div");
+      name.className = "starter-pack-name";
+      name.textContent = pack.name;
+      const who = document.createElement("div");
+      who.className = "starter-pack-channels";
+      const names = pack.channels.map((c) => c.name);
+      who.textContent = names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
+      who.title = names.join(", ");
+      const button = document.createElement("button");
+      const added = have.has(pack.name.toLowerCase());
+      button.className = added ? "secondary" : "";
+      button.textContent = added ? "Added" : `Add ${pack.channels.length} channels`;
+      button.title = added ? "You have a category with this name; add again to merge in any channels it lacks" : "";
+      button.setAttribute("aria-label", `${button.textContent}: ${pack.name}`);
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          await runCategoryImportFlow({
+            schemaVersion: 2,
+            shareType: "category",
+            category: { name: pack.name },
+            channels: pack.channels.map((c) => `channel/${c.id}`),
+          });
+        } finally {
+          // The preview's close hands focus to nothing while this pop-up stays.
+          const again = [...$("starter-pack-list").querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.endsWith(`: ${pack.name}`));
+          (again || button).disabled = false;
+          if (!$("starter-packs-dialog").classList.contains("hidden")) (again || button).focus();
+        }
+      });
+      li.append(name, who, button);
+      return li;
+    })
+  );
 }
 
 // ---------------------------------------------------------------------------

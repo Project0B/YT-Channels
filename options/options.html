@@ -31,6 +31,7 @@
           <button type="submit">+ New category</button>
         </form>
         <p class="error-text" id="category-error"></p>
+        <button id="open-starter-packs" class="link-button starter-packs-link" type="button">Browse starter packs</button>
       </section>
 
       <section class="card" id="channels-section">
@@ -155,6 +156,17 @@
     </div>
   </div>
 
+  <div id="starter-packs-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="starter-packs-title">
+    <div class="modal-box">
+      <h2 id="starter-packs-title">Start with a pack</h2>
+      <p class="hint-text">Don't want to add channels one by one? Each pack adds a ready-made category of well-known channels. You'll see the channels before anything is saved, and you can remove any of them later.</p>
+      <ul id="starter-pack-list" class="starter-pack-list"></ul>
+      <div class="modal-actions">
+        <button id="starter-packs-close" class="secondary">Done</button>
+      </div>
+    </div>
+  </div>
+
   <div id="import-progress-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="import-progress-text">
     <div class="modal-box">
       <p id="import-progress-text">Resolving channels…</p>
@@ -182,6 +194,7 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="../common/icons.js"></script>
+  <script src="starter-packs.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

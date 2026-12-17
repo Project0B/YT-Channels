@@ -571,3 +571,54 @@ button.danger {
   color: var(--danger);
   padding: 4px 8px;
 }
+
+/* Starter packs: a pop-up grid of ready-made categories (opens by itself
+   while there are no channels, and from a link under Categories). */
+#starter-packs-dialog .modal-box {
+  max-width: 760px;
+  width: calc(100% - 48px);
+}
+#starter-packs-dialog h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+.starter-packs-link {
+  margin-top: 4px;
+  padding: 0;
+  background: none;
+  border: none;
+  font-weight: 400;
+}
+.starter-pack-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.starter-pack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.starter-pack-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+.starter-pack-channels {
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.starter-pack button {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+}

@@ -216,9 +216,14 @@ function loadCategory(categoryId, forceRefresh, { keepCards = false } = {}) {
 
   if (channelCount === 0) {
     clearGrid();
+    const none = state.config.channels.length === 0;
     setEmptyState({
-      message: "No channels in this category yet",
-      action: { type: "link", href: "../options/options.html", label: "Add channels in Manage" },
+      message: none ? "No channels yet" : "No channels in this category yet",
+      action: {
+        type: "link",
+        href: "../options/options.html",
+        label: none ? "Add channels or a starter pack in Manage" : "Add channels in Manage",
+      },
     });
     return;
   }
